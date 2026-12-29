@@ -108,6 +108,8 @@
     }
     .compact-route span { color: var(--quiet); font-weight: 500; }
     .compact-bar .preset-chip { height: 38px; padding: 0 10px; font-size: 12px; border-radius: 10px; }
+    @keyframes spinOnce { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    .preset-chip.spinning { animation: spinOnce 0.7s linear infinite; opacity: 0.7; }
 
     .dropdown {
       display: none; flex-direction: column; background: var(--card); border-radius: 14px;
@@ -205,6 +207,7 @@
   <div class="top-overlay">
     <div class="compact-bar" id="compactBar">
       <button class="compact-route" id="compactRouteBtn"><span id="compactOrigin">출발</span> → <strong id="compactDest">도착</strong></button>
+      <button class="preset-chip" id="compactRefreshBtn" aria-label="교통상황 새로고침">↻</button>
       <button class="preset-chip" id="compactFavBtn" style="display:none;">☆</button>
       <button class="preset-chip" id="compactPenaltyBtn">강도</button>
     </div>
@@ -251,7 +254,7 @@
 
     <div id="resultSection" style="display:none; flex-direction:column; gap:8px;">
       <div class="sheet-title">
-        <span>후보 루트 비교 <span class="sheet-legend" style="font-size:11px;color:var(--quiet);font-weight:500;">· 🟢원활 🟡서행 🟠지체 🔴정체</span></span>
+        <span>후보 루트 비교 <span id="updatedAtLabel" style="font-size:11px;color:var(--quiet);font-weight:500;"></span></span>
         <button class="sheet-toggle" id="sheetToggleBtn">지도 크게</button>
       </div>
       <div class="nav-launch" id="navLaunch">
@@ -841,6 +844,8 @@
         if (!data.ok) { showErr(data.error); return; }
         routes = data.routes || [];
         selectedId = null;
+        lastFetchedAt = Date.now();
+        updateElapsedLabel();
         // Collapse search box & sliders into slim 1-line bar so the Kakao map fills the screen
         $("compactOrigin").textContent = originObj.name || "출발";
         $("compactDest").textContent = destObj.name || "도착";
@@ -908,6 +913,42 @@
     $("gpsBtn").addEventListener("click", () => { originObj = null; $("originInput").value = ""; tryAutoGps(); });
     $("searchBtn").addEventListener("click", doSearch);
     $("togglePenalty").addEventListener("click", () => $("sliderBox").classList.toggle("open"));
+    let lastFetchedAt = 0;
+    function updateElapsedLabel() {
+      const el = $("updatedAtLabel");
+      if (!el || !lastFetchedAt) return;
+      const mins = Math.floor((Date.now() - lastFetchedAt) / 60000);
+      el.textContent = mins < 1 ? "· 방금" : `· ${mins}분 전`;
+    }
+    setInterval(updateElapsedLabel, 30000);
+
+    async function refreshRoutes() {
+      if (!originObj || !destObj) return;
+      const rb = $("compactRefreshBtn");
+      rb.disabled = true;
+      rb.classList.add("spinning");
+      try {
+        if (originObj.name === "현재 위치" && navigator.geolocation) {
+          await new Promise((resolve) => {
+            navigator.geolocation.getCurrentPosition(
+              (pos) => {
+                gpsRef = { x: Number(pos.coords.longitude.toFixed(6)), y: Number(pos.coords.latitude.toFixed(6)), name: "현재 위치" };
+                originObj = { ...gpsRef };
+                resolve();
+              },
+              () => resolve(),
+              { enableHighAccuracy: false, timeout: 3000, maximumAge: 15000 }
+            );
+          });
+        }
+        await doSearch();
+      } finally {
+        rb.disabled = false;
+        rb.classList.remove("spinning");
+      }
+    }
+
+    $("compactRefreshBtn").addEventListener("click", refreshRoutes);
     $("compactPenaltyBtn").addEventListener("click", () => $("sliderBox").classList.toggle("open"));
     $("compactRouteBtn").addEventListener("click", () => {
       $("compactBar").classList.remove("open");
