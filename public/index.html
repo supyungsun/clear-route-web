@@ -305,6 +305,7 @@
         $("mapHint").textContent = e.message;
       }
       renderSaved();
+      loadSavedWeights();
       updateSliders();
     }
 
@@ -454,11 +455,31 @@
       };
     }
 
+    function loadSavedWeights() {
+      try {
+        const saved = JSON.parse(localStorage.getItem("penalty_weights") || "null");
+        if (!saved) return;
+        if (typeof saved.jam === "number") $("jamSlider").value = saved.jam;
+        if (typeof saved.delay === "number") $("delaySlider").value = saved.delay;
+        if (typeof saved.slow === "number") $("slowSlider").value = saved.slow;
+      } catch (_) {}
+    }
+
+    function syncPresetButtons(w) {
+      document.querySelectorAll("[data-preset]").forEach((b) => {
+        const p = PRESETS[b.dataset.preset];
+        const match = p && Math.abs(p.jam - w.jam) < 0.01 && Math.abs(p.delay - w.delay) < 0.01 && Math.abs(p.slow - w.slow) < 0.01;
+        b.classList.toggle("active", Boolean(match));
+      });
+    }
+
     function updateSliders() {
       const w = readWeights();
       $("jamVal").textContent = "×" + w.jam.toFixed(1);
       $("delayVal").textContent = "×" + w.delay.toFixed(1);
       $("slowVal").textContent = "×" + w.slow.toFixed(1);
+      syncPresetButtons(w);
+      try { localStorage.setItem("penalty_weights", JSON.stringify(w)); } catch (_) {}
       if (routes.length) renderRoutes();
     }
 
