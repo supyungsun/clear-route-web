@@ -768,11 +768,11 @@
       return best === Infinity ? 0 : best;
     }
 
-    // Picks up to maxCount inflection points along the chosen route:
-    // 1) Biggest divergence peaks from the default ("기본") route (to lock in the detour)
-    // 2) Sharp turn / junction peaks (computed over a short look-back/ahead window)
-    // Always fills remaining slots in the widest uncovered gap so we hit maxCount cleanly,
-    // and sorts final waypoints in travel order.
+    // Picks up to maxCount safe waypoint anchors along the chosen route:
+    // 1) Biggest divergence from the default ("기본") route to lock in the detour corridor
+    // 2) Strongly prefers STRAIGHT road segments away from intersections/sharp corners so
+    //    TMAP/Naver never snap a waypoint onto a cross-street, side alley, or opposite lane.
+    // Always fills remaining slots in the widest uncovered gap snapped to the straightest point nearby.
     function sampleRouteWaypoints(picked, allRoutes, maxCount) {
       const pts = flattenPts(picked);
       if (pts.length < 3) return (picked.waypoints || []).slice(0, maxCount);
@@ -784,32 +784,50 @@
       const total = cum[cum.length - 1];
       if (total <= 0.1) return (picked.waypoints || []).slice(0, maxCount);
 
+      function pointAtDist(targetD) {
+        if (targetD <= 0) return pts[0];
+        if (targetD >= total) return pts[pts.length - 1];
+        let lo = 0, hi = cum.length - 1;
+        while (lo + 1 < hi) {
+          const mid = (lo + hi) >> 1;
+          if (cum[mid] < targetD) lo = mid; else hi = mid;
+        }
+        const segLen = Math.max(1e-9, cum[hi] - cum[lo]);
+        const t = (targetD - cum[lo]) / segLen;
+        return [pts[lo][0] + (pts[hi][0] - pts[lo][0]) * t, pts[lo][1] + (pts[hi][1] - pts[lo][1]) * t];
+      }
+
+      // Maximum bend angle across both a tight window (~40m) and wider window (~100m)
+      function maxBendAt(d) {
+        const p = pointAtDist(d);
+        const tShort = turnAngleDeg(pointAtDist(d - 0.04), p, pointAtDist(d + 0.04));
+        const tLong = turnAngleDeg(pointAtDist(d - 0.10), p, pointAtDist(d + 0.10));
+        return Math.max(tShort, tLong);
+      }
+
       const baseline = (allRoutes || []).find((r) => (r.label || "").includes("기본")) || (allRoutes || [])[0];
       const useDivergence = baseline && baseline.id !== picked.id;
       const basePts = useDivergence ? flattenPts(baseline) : [];
 
-      const win = Math.max(2, Math.min(12, Math.floor(pts.length / 30)));
-      const minStart = total * 0.05;
-      const maxEnd = total * 0.95;
+      const minStart = total > 1.5 ? Math.max(0.4, total * 0.08) : total * 0.12;
+      const maxEnd = total > 1.5 ? Math.min(total - 0.4, total * 0.92) : total * 0.88;
 
       const candidates = [];
       let maxDev = 0;
       for (let i = 1; i < pts.length - 1; i++) {
         if (cum[i] < minStart || cum[i] > maxEnd) continue;
-        const a = pts[Math.max(0, i - win)];
-        const c = pts[Math.min(pts.length - 1, i + win)];
-        const turn = turnAngleDeg(a, pts[i], c); // 0..180 deg
+        const bend = maxBendAt(cum[i]); // 0..180 deg; lower = straighter & safer
         const dev = useDivergence ? minDistToPts(pts[i], basePts) : 0; // km
         if (dev > maxDev) maxDev = dev;
-        candidates.push({ idx: i, dist: cum[i], x: pts[i][0], y: pts[i][1], dev, turn });
+        candidates.push({ idx: i, dist: cum[i], x: pts[i][0], y: pts[i][1], dev, bend });
       }
 
       const hasRealDetour = useDivergence && maxDev > 0.25;
       candidates.forEach((c) => {
-        // Prioritize divergence from default route when it's a real detour; blend in sharp bends
-        c.score = hasRealDetour
-          ? (c.dev / maxDev) * 1.0 + (c.turn / 180) * 0.35
-          : (c.turn / 180) * 1.0;
+        // Reward detour corridor divergence and straightness; heavily penalize corners/junctions
+        const straightScore = Math.max(0, 1 - c.bend / 45); // 1.0 when straight, 0 when >=45 deg bend
+        const cornerPenalty = c.bend > 20 ? 1.5 : 0;
+        c.score = (hasRealDetour ? (c.dev / maxDev) * 1.2 : 0) + straightScore * 0.8 - cornerPenalty;
       });
       candidates.sort((a, b) => b.score - a.score);
 
@@ -822,7 +840,24 @@
         }
       }
 
-      // Guarantee maxCount by filling the widest uncovered travel-distance gaps
+      // Snap any gap-fill waypoint to the straightest point within ±250m of the gap midpoint
+      function pickStraightestNear(targetD) {
+        const half = Math.min(0.25, total * 0.08);
+        const lo = Math.max(minStart, targetD - half);
+        const hi = Math.min(maxEnd, targetD + half);
+        let best = null;
+        for (let i = 1; i < pts.length - 1; i++) {
+          if (cum[i] < lo || cum[i] > hi) continue;
+          const bend = maxBendAt(cum[i]);
+          if (!best || bend < best.bend) {
+            best = { idx: i, dist: cum[i], x: pts[i][0], y: pts[i][1], dev: 0, bend, score: 0 };
+          }
+        }
+        if (best) return best;
+        const p = pointAtDist(targetD);
+        return { idx: -1, dist: targetD, x: p[0], y: p[1], dev: 0, bend: 0, score: 0 };
+      }
+
       while (chosen.length < maxCount) {
         const anchors = [0, ...chosen.map((c) => c.dist).sort((a, b) => a - b), total];
         let bestGap = 0, target = total / 2;
@@ -830,12 +865,10 @@
           const gap = anchors[i + 1] - anchors[i];
           if (gap > bestGap) { bestGap = gap; target = (anchors[i] + anchors[i + 1]) / 2; }
         }
-        if (bestGap < 0.1) break;
-        let idx = 0;
-        while (idx < cum.length - 1 && cum[idx] < target) idx++;
-        const [x, y] = pts[idx];
-        if (chosen.every((ch) => distKm(ch.x, ch.y, x, y) >= 0.05)) {
-          chosen.push({ idx, dist: cum[idx], x, y, dev: 0, turn: 0, score: 0 });
+        if (bestGap < 0.25) break;
+        const pick = pickStraightestNear(target);
+        if (chosen.every((ch) => distKm(ch.x, ch.y, pick.x, pick.y) >= 0.08)) {
+          chosen.push(pick);
         } else {
           break;
         }
