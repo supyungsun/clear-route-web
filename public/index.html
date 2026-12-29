@@ -531,6 +531,32 @@
       });
     }
 
+    function showRecentDestDropdown() {
+      if ($("searchCard").style.display === "none") return;
+      if ($("destInput").value.trim()) return;
+      if (!recentPlaces.length) {
+        $("dropdown").classList.remove("open");
+        return;
+      }
+      activeField = "dest";
+      const ref = originObj || gpsRef;
+      const items = recentPlaces.slice(0, 10).map((p) => {
+        const isFav = favPlaces.some((f) => samePlace(f, p));
+        const item = {
+          name: p.name,
+          address: p.address || "",
+          x: p.x,
+          y: p.y,
+          _visited: isFav ? "fav" : "recent",
+        };
+        if (ref?.x != null && ref?.y != null && p.x != null && p.y != null) {
+          item.distance_km = calcDistKm(Number(ref.x), Number(ref.y), Number(p.x), Number(p.y));
+        }
+        return item;
+      });
+      renderDropdown(items);
+    }
+
     function scheduleSearch(kind) {
       activeField = kind;
       const inp = kind === "origin" ? $("originInput") : $("destInput");
@@ -539,7 +565,11 @@
       if (kind === "origin") originObj = null;
       else { destObj = null; updateFavBtn(); }
       cancelAutocomplete();
-      if (!q || q === "현재 위치") return;
+      if (!q) {
+        if (kind === "dest") showRecentDestDropdown();
+        return;
+      }
+      if (q === "현재 위치") return;
       const ref = kind === "dest" ? (originObj || gpsRef) : gpsRef;
       const key = acCacheKey(q, ref);
       if (acCache.has(key)) {
@@ -1021,6 +1051,9 @@
 
     $("originInput").addEventListener("input", () => scheduleSearch("origin"));
     $("destInput").addEventListener("input", () => scheduleSearch("dest"));
+    $("destInput").addEventListener("focus", () => {
+      if (!$("destInput").value.trim()) showRecentDestDropdown();
+    });
     $("originInput").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("destInput").value.trim() ? doSearch() : $("destInput").focus(); } });
     $("destInput").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); doSearch(); } });
 
@@ -1042,6 +1075,7 @@
       $("clearDest").style.display = "none";
       updateFavBtn();
       $("destInput").focus();
+      showRecentDestDropdown();
     });
     $("swapBtn").addEventListener("click", () => {
       cancelAutocomplete();
