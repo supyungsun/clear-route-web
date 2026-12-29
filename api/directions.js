@@ -144,14 +144,13 @@ export default async function handler(req, res) {
       return res.status(400).json({ ok: false, error: "조건에 맞는 경로를 찾지 못했습니다." });
     }
 
-    // Filter out bizarre mountain/alleyway waypoint detours when cleaner options exist:
-    // - distance > 2.2x of shortest route AND (unknown traffic > 30% OR duration > 1.8x fastest)
-    const minDist = Math.min(...parsed.map((p) => p.distance_m));
+    // Never filter by distance — even a 10x detour stays if it is smooth and reasonable in time.
+    // Only drop truly broken mountain/alleyway probes that are BOTH much slower AND mostly unknown-traffic.
     const minDur = Math.min(...parsed.map((p) => p.duration_s));
     const cleaned = parsed.filter((p) => {
       if (!p.waypoints.length) return true;
       const unkRatio = (p.traffic.unknown_s || 0) / Math.max(p.duration_s, 1);
-      if (p.distance_m > minDist * 2.2 && (unkRatio > 0.3 || p.duration_s > minDur * 1.8)) return false;
+      if (p.duration_s > minDur * 2.2 && unkRatio > 0.4) return false;
       return true;
     });
     const finalRoutes = cleaned.length ? cleaned : parsed;
