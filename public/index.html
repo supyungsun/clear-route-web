@@ -836,12 +836,48 @@
       }
     }
 
+    // Auto-select all text when focusing an input (iOS Safari safe)
+    function bindSelectAll(input) {
+      let skipMouseUp = false;
+      input.addEventListener("focus", () => {
+        if (!input.value) return;
+        skipMouseUp = true;
+        setTimeout(() => {
+          try { input.setSelectionRange(0, input.value.length); } catch (_) { input.select(); }
+        }, 0);
+      });
+      input.addEventListener("mouseup", (e) => {
+        if (skipMouseUp) { e.preventDefault(); skipMouseUp = false; }
+      });
+      input.addEventListener("blur", () => { skipMouseUp = false; });
+    }
+    bindSelectAll($("originInput"));
+    bindSelectAll($("destInput"));
+
     $("originInput").addEventListener("input", () => scheduleSearch("origin"));
     $("destInput").addEventListener("input", () => scheduleSearch("dest"));
     $("originInput").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("destInput").value.trim() ? doSearch() : $("destInput").focus(); } });
     $("destInput").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); doSearch(); } });
-    $("clearOrigin").addEventListener("click", () => { originObj = null; $("originInput").value = ""; $("clearOrigin").style.display = "none"; $("gpsBtn").classList.remove("gps-on"); });
-    $("clearDest").addEventListener("click", () => { destObj = null; $("destInput").value = ""; $("clearDest").style.display = "none"; updateFavBtn(); });
+
+    // Prevent clear button taps from blurring the input / dismissing the keyboard
+    $("clearOrigin").addEventListener("mousedown", (e) => e.preventDefault());
+    $("clearDest").addEventListener("mousedown", (e) => e.preventDefault());
+    $("clearOrigin").addEventListener("click", () => {
+      originObj = null;
+      $("originInput").value = "";
+      $("clearOrigin").style.display = "none";
+      $("gpsBtn").classList.remove("gps-on");
+      $("dropdown").classList.remove("open");
+      $("originInput").focus();
+    });
+    $("clearDest").addEventListener("click", () => {
+      destObj = null;
+      $("destInput").value = "";
+      $("clearDest").style.display = "none";
+      $("dropdown").classList.remove("open");
+      updateFavBtn();
+      $("destInput").focus();
+    });
     $("swapBtn").addEventListener("click", () => {
       const t = $("originInput").value, o = originObj;
       $("originInput").value = $("destInput").value; originObj = destObj;
@@ -855,7 +891,9 @@
     $("compactRouteBtn").addEventListener("click", () => {
       $("compactBar").classList.remove("open");
       $("searchCard").style.display = "flex";
-      $("destInput").focus();
+      const d = $("destInput");
+      d.focus();
+      if (d.value) setTimeout(() => { try { d.setSelectionRange(0, d.value.length); } catch (_) { d.select(); } }, 0);
     });
     function toggleSheet() {
       if ($("resultSection").style.display === "none") return;
