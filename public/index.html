@@ -510,13 +510,23 @@
           if (activeField === "origin") {
             originObj = p;
             $("originInput").value = p.name;
+            $("clearOrigin").style.display = "inline-flex";
           } else {
             destObj = p;
             $("destInput").value = p.name;
+            $("clearDest").style.display = "inline-flex";
             addRecent(p);
             updateFavBtn();
           }
           dd.classList.remove("open");
+          // Immediately trigger route search when both fields have values
+          const hasOrigin = originObj || $("originInput").value.trim();
+          const hasDest = destObj || $("destInput").value.trim();
+          if (hasOrigin && hasDest) {
+            doSearch();
+          } else if (activeField === "origin" && !hasDest) {
+            $("destInput").focus();
+          }
         });
       });
     }
