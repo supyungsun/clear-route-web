@@ -74,10 +74,17 @@ function parseRoute(rObj, origin, dest, sourceTag, waypoints) {
       ? "정체 없는 구간 위주"
       : "일부 서행 구간 포함";
 
-  // Detect artificial U-turn / back-and-forth hairpin at a blind probe waypoint.
-  // Compares incoming leg (sections[0]) tail vs outgoing leg (sections[1]) head.
+  // Detect artificial U-turn / back-and-forth hairpin on a blind-probe route.
+  // A real detour flows forward through the probe waypoint; a bogus one drives out
+  // to the probe point (or a far junction) and then straight back along the same road.
   let is_uturn_spike = false;
   const secs = rObj.sections || [];
+  const approxDistM = (p, q) => {
+    const dx = (p[0] - q[0]) * 111320 * Math.cos(((p[1] + q[1]) / 2) * (Math.PI / 180));
+    const dy = (p[1] - q[1]) * 110540;
+    return Math.hypot(dx, dy);
+  };
+  // 1) Waypoint-pivot check: incoming leg (sections[0]) tail vs outgoing leg (sections[1]) head.
   if (waypoints.length && secs.length >= 2) {
     const legPts = (sec) => {
       const out = [];
@@ -92,11 +99,6 @@ function parseRoute(rObj, origin, dest, sourceTag, waypoints) {
     const a = legPts(secs[0]);
     const b = legPts(secs[1]);
     if (a.length >= 4 && b.length >= 4) {
-      const approxDistM = (p, q) => {
-        const dx = (p[0] - q[0]) * 111320 * Math.cos(((p[1] + q[1]) / 2) * (Math.PI / 180));
-        const dy = (p[1] - q[1]) * 110540;
-        return Math.hypot(dx, dy);
-      };
       // Walk back ~450m from end of leg 0, and forward ~450m from start of leg 1
       const pivot = a[a.length - 1];
       let back = a[0];
@@ -107,7 +109,7 @@ function parseRoute(rObj, origin, dest, sourceTag, waypoints) {
       for (let i = 1; i < b.length; i++) {
         if (approxDistM(b[i], pivot) >= 450) { fwd = b[i]; break; }
       }
-      // 1) Direction reversal check (dot product of incoming vs outgoing unit vectors)
+      // 1a) Direction reversal check (dot product of incoming vs outgoing unit vectors)
       const v1x = pivot[0] - back[0], v1y = pivot[1] - back[1];
       const v2x = fwd[0] - pivot[0], v2y = fwd[1] - pivot[1];
       const n1 = Math.hypot(v1x, v1y), n2 = Math.hypot(v2x, v2y);
@@ -116,9 +118,79 @@ function parseRoute(rObj, origin, dest, sourceTag, waypoints) {
         // cos < -0.5 means > 120 deg turn (sharp backtrack/hairpin)
         if (cos < -0.5) is_uturn_spike = true;
       }
-      // 2) Parallel backtrack check: if the outgoing point ~450m–1km away lies right next to the incoming leg
+      // 1b) Parallel backtrack check: if the outgoing point ~450m–1km away lies right next to the incoming leg
       if (!is_uturn_spike && approxDistM(back, fwd) < 220) {
         is_uturn_spike = true;
+      }
+    }
+  }
+  // 2) Whole-route backtrack check: the U-turn often happens far from the probe waypoint
+  //    (e.g. drive over a bridge, U-turn at a far neighbourhood, come straight back).
+  //    Flag any point pair that is close in space (< 60m) but far apart along the route
+  //    (>= 400m), travelled in opposite directions (cos < -0.5), and either
+  //    - loops back >= 1.5km along the route, or
+  //    - is a spur that leaves and returns across the probe waypoint.
+  //    Smooth forward-flowing detours never revisit the same spot in reverse.
+  if (!is_uturn_spike && waypoints.length) {
+    const pts = [];
+    for (const sec of secs) {
+      for (const road of sec.roads || []) {
+        const vtx = road.vertexes || [];
+        for (let i = 0; i + 1 < vtx.length; i += 2) {
+          pts.push([Number(vtx[i]), Number(vtx[i + 1])]);
+        }
+      }
+    }
+    const n = pts.length;
+    if (n >= 8) {
+      // Cumulative distance along the route
+      const cum = new Array(n);
+      cum[0] = 0;
+      for (let i = 1; i < n; i++) cum[i] = cum[i - 1] + approxDistM(pts[i - 1], pts[i]);
+      // Where the probe waypoint sits along the route
+      const wp = waypoints[0];
+      const wpPt = [Number(wp.x), Number(wp.y)];
+      let wpCum = -1, wpBest = Infinity;
+      for (let i = 0; i < n; i++) {
+        const d = approxDistM(pts[i], wpPt);
+        if (d < wpBest) { wpBest = d; wpCum = cum[i]; }
+      }
+      // Unit travel direction at each vertex, measured over a ~160m window
+      const dirs = new Array(n);
+      let lo = 0, hi = 0;
+      for (let i = 0; i < n; i++) {
+        while (lo < i && cum[i] - cum[lo] > 80) lo++;
+        while (hi < n - 1 && cum[hi] - cum[i] < 80) hi++;
+        const vx = pts[hi][0] - pts[lo][0], vy = pts[hi][1] - pts[lo][1];
+        const len = Math.hypot(vx, vy);
+        dirs[i] = len > 1e-9 ? [vx / len, vy / len] : null;
+      }
+      // Spatial hash (~110m cells) of vertices already visited
+      const CELL = 0.001;
+      const grid = new Map();
+      for (let j = 0; j < n && !is_uturn_spike; j++) {
+        const cx = Math.floor(pts[j][0] / CELL), cy = Math.floor(pts[j][1] / CELL);
+        for (let dx = -1; dx <= 1 && !is_uturn_spike; dx++) {
+          for (let dy = -1; dy <= 1 && !is_uturn_spike; dy++) {
+            const bucket = grid.get((cx + dx) + "," + (cy + dy));
+            if (!bucket) continue;
+            for (const i of bucket) {
+              const back = cum[j] - cum[i]; // how far back along the route this spot was visited
+              if (back < 400) continue;
+              if (approxDistM(pts[i], pts[j]) > 60) continue;
+              const a = dirs[i], b = dirs[j];
+              if (!a || !b || a[0] * b[0] + a[1] * b[1] >= -0.5) continue;
+              const spansWp = wpCum >= cum[i] && wpCum <= cum[j];
+              if (back >= 1500 || spansWp) {
+                is_uturn_spike = true;
+                break;
+              }
+            }
+          }
+        }
+        const ck = cx + "," + cy;
+        if (!grid.has(ck)) grid.set(ck, []);
+        grid.get(ck).push(j);
       }
     }
   }
