@@ -145,12 +145,17 @@ export default async function handler(req, res) {
     }
 
     // Never filter by distance — even a 10x detour stays if it is smooth and reasonable in time.
-    // Only drop truly broken mountain/alleyway probes that are BOTH much slower AND mostly unknown-traffic.
+    // Drop only junk blind-probe routes that dive into dead-end mountain/residential alleys:
+    // 1) noticeably slower (> 1.35x fastest) AND mostly unknown traffic (> 30%)
+    // 2) much slower (> 1.8x fastest) AND almost zero smooth road (clear < 10%)
     const minDur = Math.min(...parsed.map((p) => p.duration_s));
     const cleaned = parsed.filter((p) => {
       if (!p.waypoints.length) return true;
-      const unkRatio = (p.traffic.unknown_s || 0) / Math.max(p.duration_s, 1);
-      if (p.duration_s > minDur * 2.2 && unkRatio > 0.4) return false;
+      const total = Math.max(p.duration_s, 1);
+      const unkRatio = (p.traffic.unknown_s || 0) / total;
+      const clearRatio = (p.traffic.clear_s || 0) / total;
+      if (p.duration_s > minDur * 1.35 && unkRatio > 0.30) return false;
+      if (p.duration_s > minDur * 1.80 && clearRatio < 0.10) return false;
       return true;
     });
     const finalRoutes = cleaned.length ? cleaned : parsed;
@@ -167,6 +172,7 @@ export default async function handler(req, res) {
       const total = Math.max(rt.duration_s, 1);
       return {
         ...rt,
+        waypoints: [], // Never expose internal probe waypoints so no client draws bogus mid-route pins
         id: `live-${i}`,
         score: Math.round(score * 10) / 10,
         clear_pct: Math.round((t.clear_s / total) * 100),
