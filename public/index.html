@@ -572,16 +572,52 @@
       });
     }
 
+    async function resolvePlace(query, ref) {
+      const r = await fetch("/api/places", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query, ref_x: ref?.x ?? null, ref_y: ref?.y ?? null }),
+      });
+      const data = await r.json();
+      if (!data.ok) throw new Error(data.error || "장소 검색 오류");
+      return data.best || (data.places || [])[0] || null;
+    }
+
     async function doSearch() {
       showErr("");
       $("dropdown").classList.remove("open");
-      if (!originObj || !destObj) {
-        showErr("드롭다운에서 출발지와 목적지를 선택해 주세요.");
+      const oText = $("originInput").value.trim();
+      const dText = $("destInput").value.trim();
+      if (!originObj && !oText) {
+        showErr("출발지를 입력해 주세요.");
+        return;
+      }
+      if (!destObj && !dText) {
+        showErr("목적지를 입력해 주세요.");
         return;
       }
       const btn = $("searchBtn");
       btn.disabled = true; btn.textContent = "경로 비교 중…";
       try {
+        // Auto-resolve origin / destination if user didn't tap a dropdown item
+        if (!originObj && oText) {
+          if (oText === "현재 위치" && gpsRef) {
+            originObj = { ...gpsRef, name: "현재 위치" };
+          } else {
+            const p = await resolvePlace(oText, gpsRef);
+            if (!p) { showErr(`출발지 '${oText}' 위치를 찾지 못했어요.`); return; }
+            originObj = p;
+            $("originInput").value = p.name;
+          }
+        }
+        if (!destObj && dText) {
+          const p = await resolvePlace(dText, originObj || gpsRef);
+          if (!p) { showErr(`목적지 '${dText}' 위치를 찾지 못했어요.`); return; }
+          destObj = p;
+          $("destInput").value = p.name;
+          addRecent(p);
+          updateFavBtn();
+        }
         const w = readWeights();
         const r = await fetch("/api/directions", {
           method: "POST",
@@ -608,6 +644,8 @@
 
     $("originInput").addEventListener("input", () => scheduleSearch("origin"));
     $("destInput").addEventListener("input", () => scheduleSearch("dest"));
+    $("originInput").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("destInput").value.trim() ? doSearch() : $("destInput").focus(); } });
+    $("destInput").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); doSearch(); } });
     $("clearOrigin").addEventListener("click", () => { originObj = null; $("originInput").value = ""; $("clearOrigin").style.display = "none"; $("gpsBtn").classList.remove("gps-on"); });
     $("clearDest").addEventListener("click", () => { destObj = null; $("destInput").value = ""; $("clearDest").style.display = "none"; updateFavBtn(); });
     $("swapBtn").addEventListener("click", () => {
