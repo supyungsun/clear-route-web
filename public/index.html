@@ -507,14 +507,44 @@
       return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
     }
 
-    function sampleRouteWaypoints(picked, maxCount) {
+    function flattenPts(route) {
       const pts = [];
-      (picked.segments || []).forEach((s) => {
+      (route?.segments || []).forEach((s) => {
         (s.pts || []).forEach(([x, y]) => {
           const prev = pts[pts.length - 1];
           if (!prev || prev[0] !== x || prev[1] !== y) pts.push([x, y]);
         });
       });
+      return pts;
+    }
+
+    function turnAngleDeg(a, b, c) {
+      const v1x = b[0] - a[0], v1y = b[1] - a[1];
+      const v2x = c[0] - b[0], v2y = c[1] - b[1];
+      const l1 = Math.hypot(v1x, v1y), l2 = Math.hypot(v2x, v2y);
+      if (l1 < 1e-6 || l2 < 1e-6) return 0;
+      const cos = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (l1 * l2)));
+      return (Math.acos(cos) * 180) / Math.PI;
+    }
+
+    function minDistToPts(p, refPts) {
+      if (!refPts.length) return 0;
+      let best = Infinity;
+      const step = Math.max(1, Math.floor(refPts.length / 120));
+      for (let i = 0; i < refPts.length; i += step) {
+        const d = distKm(p[0], p[1], refPts[i][0], refPts[i][1]);
+        if (d < best) best = d;
+      }
+      return best === Infinity ? 0 : best;
+    }
+
+    // Picks up to maxCount inflection points along the chosen route:
+    // 1) Biggest divergence peaks from the default ("기본") route (to lock in the detour)
+    // 2) Sharp turn / junction peaks (computed over a short look-back/ahead window)
+    // Always fills remaining slots in the widest uncovered gap so we hit maxCount cleanly,
+    // and sorts final waypoints in travel order.
+    function sampleRouteWaypoints(picked, allRoutes, maxCount) {
+      const pts = flattenPts(picked);
       if (pts.length < 3) return (picked.waypoints || []).slice(0, maxCount);
 
       const cum = [0];
@@ -524,26 +554,74 @@
       const total = cum[cum.length - 1];
       if (total <= 0.1) return (picked.waypoints || []).slice(0, maxCount);
 
-      const out = [];
-      let idx = 0;
-      for (let k = 1; k <= maxCount; k++) {
-        const target = (k / (maxCount + 1)) * total;
-        while (idx < cum.length - 1 && cum[idx] < target) idx++;
-        const [x, y] = pts[idx];
-        const prev = out[out.length - 1];
-        if (!prev || distKm(prev.x, prev.y, x, y) >= 0.05) {
-          out.push({ x, y, name: `경유${out.length + 1}` });
+      const baseline = (allRoutes || []).find((r) => (r.label || "").includes("기본")) || (allRoutes || [])[0];
+      const useDivergence = baseline && baseline.id !== picked.id;
+      const basePts = useDivergence ? flattenPts(baseline) : [];
+
+      const win = Math.max(2, Math.min(12, Math.floor(pts.length / 30)));
+      const minStart = total * 0.05;
+      const maxEnd = total * 0.95;
+
+      const candidates = [];
+      let maxDev = 0;
+      for (let i = 1; i < pts.length - 1; i++) {
+        if (cum[i] < minStart || cum[i] > maxEnd) continue;
+        const a = pts[Math.max(0, i - win)];
+        const c = pts[Math.min(pts.length - 1, i + win)];
+        const turn = turnAngleDeg(a, pts[i], c); // 0..180 deg
+        const dev = useDivergence ? minDistToPts(pts[i], basePts) : 0; // km
+        if (dev > maxDev) maxDev = dev;
+        candidates.push({ idx: i, dist: cum[i], x: pts[i][0], y: pts[i][1], dev, turn });
+      }
+
+      const hasRealDetour = useDivergence && maxDev > 0.25;
+      candidates.forEach((c) => {
+        // Prioritize divergence from default route when it's a real detour; blend in sharp bends
+        c.score = hasRealDetour
+          ? (c.dev / maxDev) * 1.0 + (c.turn / 180) * 0.35
+          : (c.turn / 180) * 1.0;
+      });
+      candidates.sort((a, b) => b.score - a.score);
+
+      const minGap = total / (maxCount * 1.6);
+      const chosen = [];
+      for (const c of candidates) {
+        if (chosen.length >= maxCount) break;
+        if (chosen.every((ch) => Math.abs(ch.dist - c.dist) >= minGap)) {
+          chosen.push(c);
         }
       }
-      return out;
+
+      // Guarantee maxCount by filling the widest uncovered travel-distance gaps
+      while (chosen.length < maxCount) {
+        const anchors = [0, ...chosen.map((c) => c.dist).sort((a, b) => a - b), total];
+        let bestGap = 0, target = total / 2;
+        for (let i = 0; i < anchors.length - 1; i++) {
+          const gap = anchors[i + 1] - anchors[i];
+          if (gap > bestGap) { bestGap = gap; target = (anchors[i] + anchors[i + 1]) / 2; }
+        }
+        if (bestGap < 0.1) break;
+        let idx = 0;
+        while (idx < cum.length - 1 && cum[idx] < target) idx++;
+        const [x, y] = pts[idx];
+        if (chosen.every((ch) => distKm(ch.x, ch.y, x, y) >= 0.05)) {
+          chosen.push({ idx, dist: cum[idx], x, y, dev: 0, turn: 0, score: 0 });
+        } else {
+          break;
+        }
+      }
+
+      // Sort strictly in origin -> destination order
+      chosen.sort((a, b) => a.dist - b.dist);
+      return chosen.map((c, i) => ({ x: c.x, y: c.y, name: `경유${i + 1}` }));
     }
 
-    function updateNavLinks(picked) {
+    function updateNavLinks(picked, allRoutes) {
       const o = picked.origin;
       const d = picked.destination;
 
       // Naver Map URL scheme: officially supports up to 5 waypoints (v1..v5)
-      const nWps = sampleRouteWaypoints(picked, 5);
+      const nWps = sampleRouteWaypoints(picked, allRoutes, 5);
       const nParams = new URLSearchParams({
         slat: o.y, slng: o.x, sname: o.name || "출발",
         dlat: d.y, dlng: d.x, dname: d.name || "도착",
@@ -558,7 +636,7 @@
       $("openNaver").href = `nmap://route/car?${nParams}`;
 
       // TMAP URL scheme: supports up to 2 waypoints (rV1..rV2)
-      const tWps = sampleRouteWaypoints(picked, 2);
+      const tWps = sampleRouteWaypoints(picked, allRoutes, 2);
       const tParams = new URLSearchParams({
         rStName: o.name || "출발", rStX: o.x, rStY: o.y,
         rGoName: d.name || "도착", rGoX: d.x, rGoY: d.y,
@@ -608,7 +686,7 @@
       $("savedSection").style.display = "none";
       $("resultSection").style.display = "flex";
       drawOnMap(scored, picked);
-      updateNavLinks(picked);
+      updateNavLinks(picked, scored);
 
       $("routeList").innerHTML = scored.map((r, i) => `
         <button class="route-item ${r.id === selectedId ? "selected" : ""}" data-id="${r.id}">
