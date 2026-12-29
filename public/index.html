@@ -355,6 +355,7 @@
         .join("");
       box.querySelectorAll(".place-chip").forEach((el) => {
         el.addEventListener("click", () => {
+          cancelAutocomplete();
           const p = all[Number(el.dataset.idx)];
           destObj = { name: p.name, address: p.address || "", x: p.x, y: p.y };
           $("destInput").value = p.name;
@@ -397,6 +398,60 @@
     }
 
     let acTimer = null;
+    let acSeq = 0;
+    let acAbort = null;
+    const acCache = new Map();
+
+    function acCacheKey(q, ref) {
+      const rx = ref?.x != null ? Number(ref.x).toFixed(3) : "";
+      const ry = ref?.y != null ? Number(ref.y).toFixed(3) : "";
+      return `${q}|${rx}|${ry}`;
+    }
+
+    function cancelAutocomplete() {
+      clearTimeout(acTimer);
+      acTimer = null;
+      acSeq++;
+      if (acAbort) {
+        try { acAbort.abort(); } catch (_) {}
+        acAbort = null;
+      }
+      $("dropdown").classList.remove("open");
+    }
+
+    function renderDropdown(items) {
+      const dd = $("dropdown");
+      if (!items.length || $("searchCard").style.display === "none") {
+        dd.classList.remove("open");
+        return;
+      }
+      dd.innerHTML = items.map((p, i) => `
+        <button class="dd-item" data-i="${i}">
+          <div style="min-width:0;flex:1;">
+            <div class="dd-name">${p.name}</div>
+            <div class="dd-addr">${p.address}</div>
+          </div>
+          ${p.distance_km != null ? `<span class="dd-dist">${p.distance_km < 1 ? Math.round(p.distance_km * 1000) + "m" : p.distance_km.toFixed(1) + "km"}</span>` : ""}
+        </button>`).join("");
+      dd.classList.add("open");
+      dd.querySelectorAll(".dd-item").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          cancelAutocomplete();
+          const p = items[Number(btn.dataset.i)];
+          if (activeField === "origin") {
+            originObj = p;
+            $("originInput").value = p.name;
+          } else {
+            destObj = p;
+            $("destInput").value = p.name;
+            addRecent(p);
+            updateFavBtn();
+          }
+          dd.classList.remove("open");
+        });
+      });
+    }
+
     function scheduleSearch(kind) {
       activeField = kind;
       const inp = kind === "origin" ? $("originInput") : $("destInput");
@@ -404,47 +459,41 @@
       $(kind === "origin" ? "clearOrigin" : "clearDest").style.display = q ? "inline-flex" : "none";
       if (kind === "origin") originObj = null;
       else { destObj = null; updateFavBtn(); }
-      clearTimeout(acTimer);
-      if (!q || q === "현재 위치") { $("dropdown").classList.remove("open"); return; }
+      cancelAutocomplete();
+      if (!q || q === "현재 위치") return;
+      const ref = kind === "dest" ? (originObj || gpsRef) : gpsRef;
+      const key = acCacheKey(q, ref);
+      if (acCache.has(key)) {
+        const cached = acCache.get(key);
+        if (document.activeElement === inp) renderDropdown(cached.places || []);
+        return;
+      }
+      const mySeq = acSeq;
       acTimer = setTimeout(async () => {
-        const ref = kind === "dest" ? (originObj || gpsRef) : gpsRef;
+        if (mySeq !== acSeq || $("searchCard").style.display === "none") return;
+        const controller = new AbortController();
+        acAbort = controller;
         try {
           const r = await fetch("/api/places", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ query: q, ref_x: ref?.x ?? null, ref_y: ref?.y ?? null }),
+            signal: controller.signal,
           });
+          if (mySeq !== acSeq || $("searchCard").style.display === "none") return;
           const data = await r.json();
+          if (mySeq !== acSeq || $("searchCard").style.display === "none") return;
           if (!data.ok) { showErr(data.error); return; }
-          const items = data.places || [];
-          const dd = $("dropdown");
-          if (!items.length) { dd.classList.remove("open"); return; }
-          dd.innerHTML = items.map((p, i) => `
-            <button class="dd-item" data-i="${i}">
-              <div style="min-width:0;flex:1;">
-                <div class="dd-name">${p.name}</div>
-                <div class="dd-addr">${p.address}</div>
-              </div>
-              ${p.distance_km != null ? `<span class="dd-dist">${p.distance_km < 1 ? Math.round(p.distance_km * 1000) + "m" : p.distance_km.toFixed(1) + "km"}</span>` : ""}
-            </button>`).join("");
-          dd.classList.add("open");
-          dd.querySelectorAll(".dd-item").forEach((btn) => {
-            btn.addEventListener("click", () => {
-              const p = items[Number(btn.dataset.i)];
-              if (activeField === "origin") {
-                originObj = p;
-                $("originInput").value = p.name;
-              } else {
-                destObj = p;
-                $("destInput").value = p.name;
-                addRecent(p);
-                updateFavBtn();
-              }
-              dd.classList.remove("open");
-            });
-          });
-        } catch (_) {}
-      }, 240);
+          if (acCache.size > 40) acCache.clear();
+          acCache.set(key, data);
+          if (document.activeElement !== inp) return;
+          renderDropdown(data.places || []);
+        } catch (err) {
+          if (err && err.name === "AbortError") return;
+        } finally {
+          if (acAbort === controller) acAbort = null;
+        }
+      }, 100);
     }
 
     function showErr(msg) {
@@ -780,6 +829,11 @@
     }
 
     async function resolvePlace(query, ref) {
+      const key = acCacheKey(String(query).trim(), ref);
+      if (acCache.has(key)) {
+        const cached = acCache.get(key);
+        return cached.best || (cached.places || [])[0] || null;
+      }
       const r = await fetch("/api/places", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -787,12 +841,14 @@
       });
       const data = await r.json();
       if (!data.ok) throw new Error(data.error || "장소 검색 오류");
+      if (acCache.size > 40) acCache.clear();
+      acCache.set(key, data);
       return data.best || (data.places || [])[0] || null;
     }
 
     async function doSearch() {
       showErr("");
-      $("dropdown").classList.remove("open");
+      cancelAutocomplete();
       const oText = $("originInput").value.trim();
       const dText = $("destInput").value.trim();
       if (!originObj && !oText) {
@@ -844,6 +900,7 @@
         lastFetchedAt = Date.now();
         updateElapsedLabel();
         // Collapse search box & sliders into slim 1-line bar so the Kakao map fills the screen
+        cancelAutocomplete();
         $("compactOrigin").textContent = originObj.name || "출발";
         $("compactDest").textContent = destObj.name || "도착";
         $("searchCard").style.display = "none";
@@ -887,28 +944,29 @@
     $("clearOrigin").addEventListener("mousedown", (e) => e.preventDefault());
     $("clearDest").addEventListener("mousedown", (e) => e.preventDefault());
     $("clearOrigin").addEventListener("click", () => {
+      cancelAutocomplete();
       originObj = null;
       $("originInput").value = "";
       $("clearOrigin").style.display = "none";
       $("gpsBtn").classList.remove("gps-on");
-      $("dropdown").classList.remove("open");
       $("originInput").focus();
     });
     $("clearDest").addEventListener("click", () => {
+      cancelAutocomplete();
       destObj = null;
       $("destInput").value = "";
       $("clearDest").style.display = "none";
-      $("dropdown").classList.remove("open");
       updateFavBtn();
       $("destInput").focus();
     });
     $("swapBtn").addEventListener("click", () => {
+      cancelAutocomplete();
       const t = $("originInput").value, o = originObj;
       $("originInput").value = $("destInput").value; originObj = destObj;
       $("destInput").value = t; destObj = o;
       updateFavBtn();
     });
-    $("gpsBtn").addEventListener("click", () => { originObj = null; $("originInput").value = ""; tryAutoGps(); });
+    $("gpsBtn").addEventListener("click", () => { cancelAutocomplete(); originObj = null; $("originInput").value = ""; tryAutoGps(); });
     $("searchBtn").addEventListener("click", doSearch);
     $("togglePenalty").addEventListener("click", () => $("sliderBox").classList.toggle("open"));
     let lastFetchedAt = 0;
