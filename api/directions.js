@@ -74,6 +74,55 @@ function parseRoute(rObj, origin, dest, sourceTag, waypoints) {
       ? "정체 없는 구간 위주"
       : "일부 서행 구간 포함";
 
+  // Detect artificial U-turn / back-and-forth hairpin at a blind probe waypoint.
+  // Compares incoming leg (sections[0]) tail vs outgoing leg (sections[1]) head.
+  let is_uturn_spike = false;
+  const secs = rObj.sections || [];
+  if (waypoints.length && secs.length >= 2) {
+    const legPts = (sec) => {
+      const out = [];
+      for (const road of sec.roads || []) {
+        const vtx = road.vertexes || [];
+        for (let i = 0; i < vtx.length; i += 2) {
+          out.push([Number(vtx[i]), Number(vtx[i + 1])]);
+        }
+      }
+      return out;
+    };
+    const a = legPts(secs[0]);
+    const b = legPts(secs[1]);
+    if (a.length >= 4 && b.length >= 4) {
+      const approxDistM = (p, q) => {
+        const dx = (p[0] - q[0]) * 111320 * Math.cos(((p[1] + q[1]) / 2) * (Math.PI / 180));
+        const dy = (p[1] - q[1]) * 110540;
+        return Math.hypot(dx, dy);
+      };
+      // Walk back ~450m from end of leg 0, and forward ~450m from start of leg 1
+      const pivot = a[a.length - 1];
+      let back = a[0];
+      for (let i = a.length - 2; i >= 0; i--) {
+        if (approxDistM(a[i], pivot) >= 450) { back = a[i]; break; }
+      }
+      let fwd = b[b.length - 1];
+      for (let i = 1; i < b.length; i++) {
+        if (approxDistM(b[i], pivot) >= 450) { fwd = b[i]; break; }
+      }
+      // 1) Direction reversal check (dot product of incoming vs outgoing unit vectors)
+      const v1x = pivot[0] - back[0], v1y = pivot[1] - back[1];
+      const v2x = fwd[0] - pivot[0], v2y = fwd[1] - pivot[1];
+      const n1 = Math.hypot(v1x, v1y), n2 = Math.hypot(v2x, v2y);
+      if (n1 > 1e-6 && n2 > 1e-6) {
+        const cos = (v1x * v2x + v1y * v2y) / (n1 * n2);
+        // cos < -0.5 means > 120 deg turn (sharp backtrack/hairpin)
+        if (cos < -0.5) is_uturn_spike = true;
+      }
+      // 2) Parallel backtrack check: if the outgoing point ~450m–1km away lies right next to the incoming leg
+      if (!is_uturn_spike && approxDistM(back, fwd) < 220) {
+        is_uturn_spike = true;
+      }
+    }
+  }
+
   return {
     distance_m,
     duration_s,
@@ -86,6 +135,7 @@ function parseRoute(rObj, origin, dest, sourceTag, waypoints) {
     origin,
     destination: dest,
     segments,
+    is_uturn_spike,
   };
 }
 
@@ -144,13 +194,15 @@ export default async function handler(req, res) {
       return res.status(400).json({ ok: false, error: "조건에 맞는 경로를 찾지 못했습니다." });
     }
 
-    // Never filter by distance — even a 10x detour stays if it is smooth and reasonable in time.
-    // Drop only junk blind-probe routes that dive into dead-end mountain/residential alleys:
-    // 1) noticeably slower (> 1.35x fastest) AND mostly unknown traffic (> 30%)
-    // 2) much slower (> 1.8x fastest) AND almost zero smooth road (clear < 10%)
+    // Never filter by distance — even a 10x detour stays if it flows forward and is smooth.
+    // Drop only junk blind-probe routes:
+    // 1) U-turn / back-and-forth hairpin spike at the artificial waypoint
+    // 2) noticeably slower (> 1.35x fastest) AND mostly unknown traffic (> 30%)
+    // 3) much slower (> 1.8x fastest) AND almost zero smooth road (clear < 10%)
     const minDur = Math.min(...parsed.map((p) => p.duration_s));
     const cleaned = parsed.filter((p) => {
       if (!p.waypoints.length) return true;
+      if (p.is_uturn_spike) return false;
       const total = Math.max(p.duration_s, 1);
       const unkRatio = (p.traffic.unknown_s || 0) / total;
       const clearRatio = (p.traffic.clear_s || 0) / total;
