@@ -61,7 +61,7 @@ function parseRoute(rObj, origin, dest, sourceTag, waypoints) {
 
   const accounted = traffic.clear_s + traffic.slow_s + traffic.delay_s + traffic.jam_s + traffic.unknown_s;
   if (accounted === 0 && duration_s > 0) traffic.unknown_s = duration_s;
-  else if (duration_s > accounted) traffic.clear_s += duration_s - accounted;
+  else if (duration_s > accounted) traffic.unknown_s += duration_s - accounted;
 
   const avg_speed_kmh = Number(((distance_m / 1000) / Math.max(duration_s / 3600, 0.01)).toFixed(1));
   const summary_note = congestedRoads.length
@@ -160,14 +160,12 @@ export default async function handler(req, res) {
 
     scored.sort((a, b) => a.score - b.score);
     const fastest = scored.reduce((m, r) => (r.duration_s < m.duration_s ? r : m), scored[0]);
-    scored.forEach((rt, i) => {
-      if (rt.duration_s === fastest.duration_s && rt.distance_m === fastest.distance_m) {
-        rt.label = `${rt.source_tag} · 최단시간`;
-      } else if (i === 0) {
-        rt.label = `${rt.source_tag} · 쾌적 1위`;
-      } else {
-        rt.label = rt.source_tag;
-      }
+    const cleanest = scored.reduce((m, r) => ((r.traffic.jam_s + r.traffic.delay_s + r.traffic.slow_s) < (m.traffic.jam_s + m.traffic.delay_s + m.traffic.slow_s) ? r : m), scored[0]);
+    scored.forEach((rt) => {
+      const tags = [];
+      if (rt.id === fastest.id) tags.push("최단시간");
+      if (rt.id === cleanest.id) tags.push("덜 막힘");
+      rt.label = tags.length ? `${rt.source_tag} · ${tags.join(" · ")}` : rt.source_tag;
     });
 
     return res.status(200).json({ ok: true, routes: scored, origin, destination });

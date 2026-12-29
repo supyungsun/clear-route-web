@@ -19,8 +19,8 @@
       --key: #111214;
       --on-key: #FFFFFF;
       --green: #16A34A;
-      --amber: #D97706;
-      --orange: #EA580C;
+      --amber: #EAB308;
+      --orange: #F97316;
       --red: #DC2626;
       --track: #E5E7EB;
       --shadow: 0 8px 28px rgba(0, 0, 0, 0.14);
@@ -36,7 +36,7 @@
         --key: #F4F5F7;
         --on-key: #111214;
         --green: #22C55E;
-        --amber: #F59E0B;
+        --amber: #FACC15;
         --orange: #FB923C;
         --red: #EF4444;
         --track: rgba(255, 255, 255, 0.14);
@@ -464,8 +464,8 @@
 
     function stateColor(st) {
       if (st === 4) return "#16A34A";
-      if (st === 3) return "#F59E0B";
-      if (st === 2) return "#EA580C";
+      if (st === 3) return "#EAB308";
+      if (st === 2) return "#F97316";
       if (st === 1 || st === 6) return "#DC2626";
       return "#94A3B8";
     }
@@ -709,6 +709,12 @@
     }
 
     function fmtMin(sec) { return Math.round((sec || 0) / 60) + "분"; }
+    function fmtExact(sec) {
+      const s = sec || 0;
+      if (s <= 0) return "0분";
+      if (s < 60) return "1분 미만";
+      return Math.round(s / 60) + "분";
+    }
 
     function renderRoutes() {
       const w = readWeights();
@@ -727,18 +733,26 @@
       drawOnMap(scored, picked);
       updateNavLinks(picked, scored);
 
-      $("routeList").innerHTML = scored.map((r, i) => `
+      $("routeList").innerHTML = scored.map((r, i) => {
+        const t = r.traffic;
+        const parts = [`${(r.distance_m / 1000).toFixed(1)}km`, `원활 ${r.clear_pct}%`];
+        if ((t.jam_s || 0) > 0) parts.push(`정체 ${fmtExact(t.jam_s)}`);
+        if ((t.delay_s || 0) > 0) parts.push(`지체 ${fmtExact(t.delay_s)}`);
+        if ((t.slow_s || 0) > 0) parts.push(`서행 ${fmtExact(t.slow_s)}`);
+        if ((t.unknown_s || 0) > 0) parts.push(`정보없음 ${fmtExact(t.unknown_s)}`);
+        return `
         <button class="route-item ${r.id === selectedId ? "selected" : ""}" data-id="${r.id}">
           <div class="r-head">
-            <span class="r-name">${i === 0 ? `<span class="badge ok">쾌적 1위</span>` : `<span class="badge">${i + 1}위</span>`} ${r.label}</span>
+            <span class="r-name">${i === 0 ? `<span class="badge ok">1위 추천</span>` : `<span class="badge">${i + 1}위</span>`} ${r.label}</span>
             <span class="r-dur">${fmtMin(r.duration_s)}</span>
           </div>
-          <div class="bar">${buildBar(r.traffic, r.duration_s)}</div>
+          <div class="bar">${buildBar(t, r.duration_s)}</div>
           <div class="r-meta">
-            <span>${(r.distance_m / 1000).toFixed(1)}km · 정체 ${fmtMin((r.traffic.jam_s || 0) + (r.traffic.delay_s || 0))} · 원활 ${r.clear_pct}%</span>
+            <span>${parts.join(" · ")}</span>
             <span>점수 ${r.score.toFixed(1)}</span>
           </div>
-        </button>`).join("");
+        </button>`;
+      }).join("");
       $("routeList").querySelectorAll(".route-item").forEach((el) => {
         el.addEventListener("click", () => { selectedId = el.dataset.id; renderRoutes(); });
       });
