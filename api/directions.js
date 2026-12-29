@@ -10,10 +10,14 @@ function offsetWaypoints(origin, dest) {
   if (dist < 0.01) return [];
   const px = -vy / dist;
   const py = vx / dist;
-  const shift = Math.max(0.015, Math.min(0.08, dist * 0.22));
+  // Two lateral bands: tight bypass (for inner arterials) + wide bypass (for bridges/highways like Gwangan Bridge)
+  const nearShift = Math.max(0.012, Math.min(0.045, dist * 0.22));
+  const farShift = Math.max(0.026, Math.min(0.095, dist * 0.45));
   return [
-    { name: "좌측 우회 후보", x: Number((mx + px * shift).toFixed(6)), y: Number((my + py * shift).toFixed(6)) },
-    { name: "우측 우회 후보", x: Number((mx - px * shift).toFixed(6)), y: Number((my - py * shift).toFixed(6)) },
+    { name: "좌측 우회", x: Number((mx + px * nearShift).toFixed(6)), y: Number((my + py * nearShift).toFixed(6)) },
+    { name: "우측 우회", x: Number((mx - px * nearShift).toFixed(6)), y: Number((my - py * nearShift).toFixed(6)) },
+    { name: "좌측 광역 우회", x: Number((mx + px * farShift).toFixed(6)), y: Number((my + py * farShift).toFixed(6)) },
+    { name: "우측 광역 우회", x: Number((mx - px * farShift).toFixed(6)), y: Number((my - py * farShift).toFixed(6)) },
   ];
 }
 
@@ -117,6 +121,7 @@ export default async function handler(req, res) {
     const wps = offsetWaypoints(origin, destination);
     const results = await Promise.all([
       callDir("기본 추천", [], "RECOMMEND"),
+      callDir("최단시간", [], "TIME"),
       ...wps.map((wp) => callDir(wp.name, [wp], "TIME")),
     ]);
 
@@ -126,7 +131,7 @@ export default async function handler(req, res) {
       if (!group.ok) continue;
       group.routes.forEach((rt, idx) => {
         if (rt.result_code !== 0) return;
-        const labelTag = group.wps.length ? group.tag : idx === 0 ? "기본 추천" : `대안 ${idx}`;
+        const labelTag = group.wps.length ? group.tag : idx === 0 ? group.tag : `${group.tag} 대안`;
         const p = parseRoute(rt, origin, destination, labelTag, group.wps);
         const fp = `${Math.round(p.distance_m / 400)}:${Math.round(p.duration_s / 60)}`;
         if (seen.has(fp)) return;
@@ -139,8 +144,20 @@ export default async function handler(req, res) {
       return res.status(400).json({ ok: false, error: "조건에 맞는 경로를 찾지 못했습니다." });
     }
 
+    // Filter out bizarre mountain/alleyway waypoint detours when cleaner options exist:
+    // - distance > 2.2x of shortest route AND (unknown traffic > 30% OR duration > 1.8x fastest)
+    const minDist = Math.min(...parsed.map((p) => p.distance_m));
+    const minDur = Math.min(...parsed.map((p) => p.duration_s));
+    const cleaned = parsed.filter((p) => {
+      if (!p.waypoints.length) return true;
+      const unkRatio = (p.traffic.unknown_s || 0) / Math.max(p.duration_s, 1);
+      if (p.distance_m > minDist * 2.2 && (unkRatio > 0.3 || p.duration_s > minDur * 1.8)) return false;
+      return true;
+    });
+    const finalRoutes = cleaned.length ? cleaned : parsed;
+
     const wJ = Number(penalty_jam), wD = Number(penalty_delay), wS = Number(penalty_slow);
-    const scored = parsed.map((rt, i) => {
+    const scored = finalRoutes.map((rt, i) => {
       const t = rt.traffic;
       const score =
         t.clear_s / 60 +

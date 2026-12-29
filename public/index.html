@@ -544,18 +544,13 @@
         mapObjects.push(outline, line);
       });
 
-      // Markers
+      // Markers (start & end only — hide internal probe waypoints so the map stays clean)
       const oPos = new kakao.maps.LatLng(picked.origin.y, picked.origin.x);
       const dPos = new kakao.maps.LatLng(picked.destination.y, picked.destination.x);
       const om = new kakao.maps.Marker({ position: oPos, title: "출발" });
       const dm = new kakao.maps.Marker({ position: dPos, title: "도착" });
       om.setMap(map); dm.setMap(map);
       mapObjects.push(om, dm);
-      (picked.waypoints || []).forEach((w) => {
-        const wm = new kakao.maps.Marker({ position: new kakao.maps.LatLng(w.y, w.x), title: w.name });
-        wm.setMap(map);
-        mapObjects.push(wm);
-      });
 
       const isCollapsed = $("sheet").classList.contains("collapsed");
       const topPad = $("compactBar").classList.contains("open") ? 82 : 170;
@@ -855,6 +850,7 @@
         $("sheet").classList.remove("collapsed");
         $("sheetToggleBtn").textContent = "지도 크게";
         renderRoutes();
+        $("routeList").scrollTop = 0;
       } catch (e) {
         showErr("조회 오류: " + e.message);
       } finally {
