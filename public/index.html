@@ -308,7 +308,11 @@
         const center = new kakao.maps.LatLng(35.1578, 129.0596);
         map = new kakao.maps.Map($("map"), { center, level: 7 });
         $("mapHint").style.display = "none";
-        tryAutoGps();
+        if (routes.length) {
+          renderRoutes();
+        } else {
+          tryAutoGps();
+        }
       } catch (e) {
         $("mapHint").textContent = e.message;
       }
@@ -328,7 +332,7 @@
             $("gpsBtn").classList.add("gps-on");
             $("clearOrigin").style.display = "inline-flex";
           }
-          if (map) map.setCenter(new kakao.maps.LatLng(gpsRef.y, gpsRef.x));
+          if (map && !routes.length) map.setCenter(new kakao.maps.LatLng(gpsRef.y, gpsRef.x));
         },
         () => {},
         { enableHighAccuracy: true, timeout: 6000 }
