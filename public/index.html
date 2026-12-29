@@ -500,29 +500,84 @@
       map.setBounds(bounds, 120, 20, 320, 20);
     }
 
+    function distKm(x1, y1, x2, y2) {
+      const R = 6371, rad = Math.PI / 180;
+      const dp = (y2 - y1) * rad, dl = (x2 - x1) * rad;
+      const a = Math.sin(dp / 2) ** 2 + Math.cos(y1 * rad) * Math.cos(y2 * rad) * Math.sin(dl / 2) ** 2;
+      return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function sampleRouteWaypoints(picked, maxCount) {
+      const pts = [];
+      (picked.segments || []).forEach((s) => {
+        (s.pts || []).forEach(([x, y]) => {
+          const prev = pts[pts.length - 1];
+          if (!prev || prev[0] !== x || prev[1] !== y) pts.push([x, y]);
+        });
+      });
+      if (pts.length < 3) return (picked.waypoints || []).slice(0, maxCount);
+
+      const cum = [0];
+      for (let i = 1; i < pts.length; i++) {
+        cum.push(cum[i - 1] + distKm(pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1]));
+      }
+      const total = cum[cum.length - 1];
+      if (total <= 0.1) return (picked.waypoints || []).slice(0, maxCount);
+
+      const out = [];
+      let idx = 0;
+      for (let k = 1; k <= maxCount; k++) {
+        const target = (k / (maxCount + 1)) * total;
+        while (idx < cum.length - 1 && cum[idx] < target) idx++;
+        const [x, y] = pts[idx];
+        const prev = out[out.length - 1];
+        if (!prev || distKm(prev.x, prev.y, x, y) >= 0.05) {
+          out.push({ x, y, name: `경유${out.length + 1}` });
+        }
+      }
+      return out;
+    }
+
     function updateNavLinks(picked) {
       const o = picked.origin;
       const d = picked.destination;
-      const wp = (picked.waypoints || [])[0];
 
-      // Naver Map URL scheme (supports origin + destination + waypoint!)
+      // Naver Map URL scheme: officially supports up to 5 waypoints (v1..v5)
+      const nWps = sampleRouteWaypoints(picked, 5);
       const nParams = new URLSearchParams({
         slat: o.y, slng: o.x, sname: o.name || "출발",
         dlat: d.y, dlng: d.x, dname: d.name || "도착",
-        appname: "clear-route",
+        appname: window.location.origin || "clear-route",
       });
-      if (wp) { nParams.set("v1lat", wp.y); nParams.set("v1lng", wp.x); nParams.set("v1name", wp.name || "우회 경유지"); }
+      nWps.forEach((wp, i) => {
+        const n = i + 1;
+        nParams.set(`v${n}lat`, wp.y);
+        nParams.set(`v${n}lng`, wp.x);
+        nParams.set(`v${n}name`, wp.name);
+      });
       $("openNaver").href = `nmap://route/car?${nParams}`;
 
-      // TMAP URL scheme (supports destination + waypoint!)
+      // TMAP URL scheme: supports up to 2 waypoints (rV1..rV2)
+      const tWps = sampleRouteWaypoints(picked, 2);
       const tParams = new URLSearchParams({
+        rStName: o.name || "출발", rStX: o.x, rStY: o.y,
         rGoName: d.name || "도착", rGoX: d.x, rGoY: d.y,
       });
-      if (wp) { tParams.set("rV1Name", wp.name || "우회 경유지"); tParams.set("rV1X", wp.x); tParams.set("rV1Y", wp.y); }
+      tWps.forEach((wp, i) => {
+        const n = i + 1;
+        tParams.set(`rV${n}Name`, wp.name);
+        tParams.set(`rV${n}X`, wp.x);
+        tParams.set(`rV${n}Y`, wp.y);
+      });
       $("openTmap").href = `tmap://route?${tParams}`;
 
-      // KakaoMap web fallback
-      $("openKakao").href = `https://map.kakao.com/link/to/${encodeURIComponent(d.name || "도착")},${d.y},${d.x}`;
+      // KakaoMap web link: supports up to 5 waypoints via /link/by/car/
+      const kStops = [
+        { name: o.name || "출발", x: o.x, y: o.y },
+        ...nWps,
+        { name: d.name || "도착", x: d.x, y: d.y },
+      ].map((p) => `${encodeURIComponent(p.name)},${p.y},${p.x}`).join("/");
+      $("openKakao").href = `https://map.kakao.com/link/by/car/${kStops}`;
     }
 
     function buildBar(t, total) {
