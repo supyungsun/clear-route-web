@@ -21,20 +21,78 @@ function offsetWaypoints(origin, dest) {
   ];
 }
 
+const EXPRESS_RE = /고속도로|도시고속|순환도로|외곽순환|대교|고가|터널|지하차도|번영로|올림픽대로|강변북로|동부간선|서부간선|북부간선|내부순환|경부고속|남해고속|중앙고속|영동고속|중부고속|수도권제|제2경인|경인고속|부산외곽|동서고가로|광안대교|부산항대교|거가대교|남항대교|을숙도대교|신호대교|산성터널|수정산터널|황령터널|백양터널|만덕터널|장산터널|IC|JC/i;
+
+function isExpressRoad(name, speedKmh, distM) {
+  if (name && EXPRESS_RE.test(name)) return true;
+  if (speedKmh >= 55 && distM >= 250) return true;
+  return false;
+}
+
+function computeComfortScore(rt, wJ, wD, wS) {
+  const sp = rt.traffic_split;
+  if (sp && sp.express && sp.surface) {
+    const ex = sp.express;
+    const sf = sp.surface;
+    // Continuous-flow (signal-free) congestion is rolling, not full stop-and-go
+    const exSlowW = 1 + (wS - 1) * 0.55;
+    const exDelayW = 1 + (wD - 1) * 0.55;
+    const exJamW = 1 + (wJ - 1) * 0.55;
+    const expressCost =
+      ex.clear_s / 60 +
+      (ex.unknown_s / 60) * 1.0 +
+      (ex.slow_s / 60) * exSlowW +
+      (ex.delay_s / 60) * exDelayW +
+      (ex.jam_s / 60) * exJamW;
+    // Surface streets get full congestion penalties + cautious weight on unknown segments
+    const surfaceCost =
+      sf.clear_s / 60 +
+      (sf.unknown_s / 60) * 1.45 +
+      (sf.slow_s / 60) * wS +
+      (sf.delay_s / 60) * wD +
+      (sf.jam_s / 60) * wJ;
+    const turnPenalty = Number(rt.signal_penalty_min || 0);
+    return expressCost + surfaceCost + turnPenalty;
+  }
+  const t = rt.traffic || {};
+  return (
+    (t.clear_s || 0) / 60 +
+    ((t.unknown_s || 0) / 60) * 1.35 +
+    ((t.slow_s || 0) / 60) * wS +
+    ((t.delay_s || 0) / 60) * wD +
+    ((t.jam_s || 0) / 60) * wJ
+  );
+}
+
 function parseRoute(rObj, origin, dest, sourceTag, waypoints) {
   const summary = rObj.summary || {};
   const distance_m = Math.round(summary.distance || 0);
   const duration_s = Math.round(summary.duration || 0);
   const toll_won = Math.round((summary.fare && summary.fare.toll) || 0);
   const traffic = { clear_s: 0, slow_s: 0, delay_s: 0, jam_s: 0, unknown_s: 0 };
+  const traffic_split = {
+    express: { clear_s: 0, slow_s: 0, delay_s: 0, jam_s: 0, unknown_s: 0 },
+    surface: { clear_s: 0, slow_s: 0, delay_s: 0, jam_s: 0, unknown_s: 0 },
+  };
   const congestedRoads = [];
   const segments = [];
+  let express_s = 0;
+
+  let left_turns = 0;
+  let right_turns = 0;
+  let u_turns = 0;
 
   for (const sec of rObj.sections || []) {
     for (const road of sec.roads || []) {
       const dur = Math.round(road.duration || 0);
+      const distM = Number(road.distance || 0);
+      const speedKmh = Number(road.traffic_speed || 0);
       const st = Number(road.traffic_state || 0);
       const name = String(road.name || "").trim();
+      const express = isExpressRoad(name, speedKmh, distM);
+      if (express) express_s += dur;
+      const bucket = express ? traffic_split.express : traffic_split.surface;
+
       const vtx = road.vertexes || [];
       if (vtx.length >= 4) {
         const pts = [];
@@ -49,23 +107,47 @@ function parseRoute(rObj, origin, dest, sourceTag, waypoints) {
           segments.push({ state: normSt, pts });
         }
       }
-      if (st === 4) traffic.clear_s += dur;
-      else if (st === 3) traffic.slow_s += dur;
-      else if (st === 2) {
+      if (st === 4) {
+        traffic.clear_s += dur;
+        bucket.clear_s += dur;
+      } else if (st === 3) {
+        traffic.slow_s += dur;
+        bucket.slow_s += dur;
+      } else if (st === 2) {
         traffic.delay_s += dur;
+        bucket.delay_s += dur;
         if (name && congestedRoads.length < 3 && !congestedRoads.includes(name)) congestedRoads.push(name);
       } else if (st === 1 || st === 6) {
         traffic.jam_s += dur;
+        bucket.jam_s += dur;
         if (name && congestedRoads.length < 3 && !congestedRoads.includes(name)) congestedRoads.push(name);
       } else {
         traffic.unknown_s += dur;
+        bucket.unknown_s += dur;
       }
+    }
+
+    for (const g of sec.guides || []) {
+      const tp = Number(g.type);
+      if (tp === 1 || (tp >= 24 && tp <= 28)) left_turns++;
+      else if (tp === 2 || (tp >= 18 && tp <= 22)) right_turns++;
+      else if (tp === 3 || tp === 23 || tp === 35 || tp === 75) u_turns++;
     }
   }
 
   const accounted = traffic.clear_s + traffic.slow_s + traffic.delay_s + traffic.jam_s + traffic.unknown_s;
-  if (accounted === 0 && duration_s > 0) traffic.unknown_s = duration_s;
-  else if (duration_s > accounted) traffic.unknown_s += duration_s - accounted;
+  if (accounted === 0 && duration_s > 0) {
+    traffic.unknown_s = duration_s;
+    traffic_split.surface.unknown_s = duration_s;
+  } else if (duration_s > accounted) {
+    const gap = duration_s - accounted;
+    traffic.unknown_s += gap;
+    traffic_split.surface.unknown_s += gap;
+  }
+
+  const turn_count = left_turns + right_turns + u_turns;
+  const signal_penalty_min = Number((left_turns * 0.65 + u_turns * 1.2 + right_turns * 0.25).toFixed(2));
+  const express_pct = Math.round((express_s / Math.max(duration_s, 1)) * 100);
 
   const avg_speed_kmh = Number(((distance_m / 1000) / Math.max(duration_s / 3600, 0.01)).toFixed(1));
   const summary_note = congestedRoads.length
@@ -201,6 +283,13 @@ function parseRoute(rObj, origin, dest, sourceTag, waypoints) {
     toll_won,
     avg_speed_kmh,
     traffic,
+    traffic_split,
+    express_pct,
+    turn_count,
+    left_turns,
+    right_turns,
+    u_turns,
+    signal_penalty_min,
     summary_note,
     source_tag: sourceTag,
     waypoints,
@@ -287,12 +376,7 @@ export default async function handler(req, res) {
     const wJ = Number(penalty_jam), wD = Number(penalty_delay), wS = Number(penalty_slow);
     const scored = finalRoutes.map((rt, i) => {
       const t = rt.traffic;
-      const score =
-        t.clear_s / 60 +
-        (t.unknown_s / 60) * 1.1 +
-        (t.slow_s / 60) * wS +
-        (t.delay_s / 60) * wD +
-        (t.jam_s / 60) * wJ;
+      const score = computeComfortScore(rt, wJ, wD, wS);
       const total = Math.max(rt.duration_s, 1);
       return {
         ...rt,

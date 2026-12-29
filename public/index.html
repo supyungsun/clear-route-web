@@ -940,11 +940,37 @@
       return Math.round(s / 60) + "분";
     }
 
+    function computeComfortScore(r, w) {
+      const sp = r.traffic_split;
+      if (sp && sp.express && sp.surface) {
+        const ex = sp.express;
+        const sf = sp.surface;
+        const exSlowW = 1 + (w.slow - 1) * 0.55;
+        const exDelayW = 1 + (w.delay - 1) * 0.55;
+        const exJamW = 1 + (w.jam - 1) * 0.55;
+        const expressCost =
+          ex.clear_s / 60 +
+          (ex.unknown_s / 60) * 1.0 +
+          (ex.slow_s / 60) * exSlowW +
+          (ex.delay_s / 60) * exDelayW +
+          (ex.jam_s / 60) * exJamW;
+        const surfaceCost =
+          sf.clear_s / 60 +
+          (sf.unknown_s / 60) * 1.45 +
+          (sf.slow_s / 60) * w.slow +
+          (sf.delay_s / 60) * w.delay +
+          (sf.jam_s / 60) * w.jam;
+        return expressCost + surfaceCost + Number(r.signal_penalty_min || 0);
+      }
+      const t = r.traffic;
+      return t.clear_s / 60 + (t.unknown_s / 60) * 1.35 + (t.slow_s / 60) * w.slow + (t.delay_s / 60) * w.delay + (t.jam_s / 60) * w.jam;
+    }
+
     function renderRoutes() {
       const w = readWeights();
       const scored = routes.map((r) => {
         const t = r.traffic;
-        const score = t.clear_s / 60 + (t.unknown_s / 60) * 1.1 + (t.slow_s / 60) * w.slow + (t.delay_s / 60) * w.delay + (t.jam_s / 60) * w.jam;
+        const score = computeComfortScore(r, w);
         const tot = Math.max(r.duration_s, 1);
         return { ...r, score: Math.round(score * 10) / 10, clear_pct: Math.round((t.clear_s / tot) * 100) };
       }).sort((a, b) => a.score - b.score);
@@ -960,6 +986,8 @@
       $("routeList").innerHTML = scored.map((r, i) => {
         const t = r.traffic;
         const parts = [`${(r.distance_m / 1000).toFixed(1)}km`, `원활 ${r.clear_pct}%`];
+        if (r.express_pct != null) parts.push(`연속류 ${r.express_pct}%`);
+        if (r.turn_count != null) parts.push(`회전 ${r.turn_count}회`);
         if ((t.jam_s || 0) > 0) parts.push(`정체 ${fmtExact(t.jam_s)}`);
         if ((t.delay_s || 0) > 0) parts.push(`지체 ${fmtExact(t.delay_s)}`);
         if ((t.slow_s || 0) > 0) parts.push(`서행 ${fmtExact(t.slow_s)}`);
