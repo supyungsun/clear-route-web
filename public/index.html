@@ -1,0 +1,635 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="안 막히는 길">
+  <link rel="manifest" href="/manifest.json">
+  <title>안 막히는 길</title>
+  <style>
+    :root {
+      --bg: #F6F7F9;
+      --card: #FFFFFF;
+      --fill: #F2F3F5;
+      --text: #111214;
+      --quiet: #6B7078;
+      --faint: #9AA0A8;
+      --key: #111214;
+      --on-key: #FFFFFF;
+      --green: #16A34A;
+      --amber: #D97706;
+      --orange: #EA580C;
+      --red: #DC2626;
+      --track: #E5E7EB;
+      --shadow: 0 8px 28px rgba(0, 0, 0, 0.14);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #101114;
+        --card: #1B1D22;
+        --fill: rgba(255, 255, 255, 0.08);
+        --text: #F4F5F7;
+        --quiet: #B6BAC4;
+        --faint: #7E8490;
+        --key: #F4F5F7;
+        --on-key: #111214;
+        --green: #22C55E;
+        --amber: #F59E0B;
+        --orange: #FB923C;
+        --red: #EF4444;
+        --track: rgba(255, 255, 255, 0.14);
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; height: 100%; overflow: hidden;
+      background: var(--bg); color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo", sans-serif;
+      font-variant-numeric: tabular-nums;
+      -webkit-tap-highlight-color: transparent;
+    }
+    #map {
+      position: fixed; inset: 0; width: 100%; height: 100%; z-index: 1;
+      background: var(--fill);
+    }
+    /* Floating top search overlay */
+    .top-overlay {
+      position: fixed; top: calc(10px + env(safe-area-inset-top)); left: 12px; right: 12px;
+      z-index: 20; display: flex; flex-direction: column; gap: 8px; max-width: 520px; margin: 0 auto;
+    }
+    .search-card {
+      background: var(--card); border-radius: 18px; padding: 12px;
+      box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 8px;
+    }
+    .field-row {
+      display: flex; align-items: center; gap: 6px;
+      background: var(--fill); border-radius: 12px; padding: 0 6px 0 11px; min-height: 44px;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+    .dot.start { background: var(--green); }
+    .dot.end { background: var(--key); }
+    .field-input {
+      appearance: none; border: 0; background: transparent; color: var(--text);
+      font-size: 15px; width: 100%; min-width: 0; padding: 10px 2px; outline: none;
+    }
+    .field-input::placeholder { color: var(--faint); }
+    .icon-btn {
+      appearance: none; border: 0; background: transparent; color: var(--quiet);
+      min-width: 36px; height: 36px; border-radius: 9px; font-size: 14px; font-weight: 600;
+      display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+    }
+    .icon-btn:active { background: rgba(128,128,128,.16); }
+    .icon-btn.gps-on { color: var(--green); }
+    .action-row { display: flex; gap: 6px; align-items: center; }
+    .search-btn {
+      appearance: none; border: 0; flex: 1; min-height: 44px; border-radius: 12px;
+      background: var(--key); color: var(--on-key); font-size: 14px; font-weight: 700; cursor: pointer;
+    }
+    .search-btn:disabled { opacity: .5; }
+    .preset-chip {
+      appearance: none; border: 0; min-height: 40px; padding: 0 11px; border-radius: 10px;
+      background: var(--fill); color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer;
+      white-space: nowrap;
+    }
+    .preset-chip.active { background: var(--key); color: var(--on-key); }
+
+    .dropdown {
+      display: none; flex-direction: column; background: var(--card); border-radius: 14px;
+      box-shadow: var(--shadow); padding: 4px; max-height: 240px; overflow-y: auto;
+    }
+    .dropdown.open { display: flex; }
+    .dd-item {
+      appearance: none; border: 0; background: transparent; color: var(--text); width: 100%;
+      text-align: left; padding: 10px; border-radius: 10px; cursor: pointer;
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    }
+    .dd-item:active { background: var(--fill); }
+    .dd-name { font-size: 14px; font-weight: 600; }
+    .dd-addr { font-size: 12px; color: var(--quiet); margin-top: 2px; }
+    .dd-dist { font-size: 12px; color: var(--quiet); font-weight: 600; white-space: nowrap; }
+
+    /* Bottom sheet */
+    .sheet {
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 25;
+      max-width: 560px; margin: 0 auto;
+      background: var(--card); border-radius: 22px 22px 0 0;
+      box-shadow: 0 -6px 28px rgba(0, 0, 0, 0.14);
+      padding: 12px 14px calc(14px + env(safe-area-inset-bottom));
+      max-height: 52vh; overflow-y: auto;
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .handle { width: 38px; height: 4px; border-radius: 999px; background: var(--track); margin: 0 auto 2px; }
+    .sheet-title { font-size: 14px; font-weight: 700; margin: 0; display: flex; justify-content: space-between; align-items: center; }
+    .route-list { display: flex; flex-direction: column; gap: 8px; }
+    .route-item {
+      appearance: none; border: 0; width: 100%; text-align: left;
+      background: var(--fill); color: var(--text); border-radius: 14px; padding: 11px 12px;
+      display: flex; flex-direction: column; gap: 6px; cursor: pointer;
+    }
+    .route-item.selected { box-shadow: 0 0 0 2px var(--key); }
+    .r-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+    .r-name { font-size: 14px; font-weight: 700; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .badge { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: var(--key); color: var(--on-key); }
+    .badge.ok { background: var(--green); color: #fff; }
+    .r-dur { font-size: 17px; font-weight: 700; white-space: nowrap; }
+    .bar { height: 7px; border-radius: 999px; background: var(--track); overflow: hidden; display: flex; }
+    .seg-clear { background: var(--green); height: 100%; }
+    .seg-slow { background: var(--amber); height: 100%; }
+    .seg-delay { background: var(--orange); height: 100%; }
+    .seg-jam { background: var(--red); height: 100%; }
+    .seg-unk { background: var(--faint); height: 100%; }
+    .r-meta { font-size: 12px; color: var(--quiet); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px; }
+
+    /* Navigation launcher buttons (TMAP, Naver Map, KakaoMap) */
+    .nav-launch { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 7px; }
+    .nav-btn {
+      appearance: none; border: 0; min-height: 44px; border-radius: 12px;
+      font-size: 13px; font-weight: 700; text-decoration: none;
+      display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+    }
+    .nav-btn.naver { background: #03C75A; color: #FFFFFF; }
+    .nav-btn.tmap { background: #0064FF; color: #FFFFFF; }
+    .nav-btn.kakao { background: #FEE500; color: #191919; }
+
+    .chips-scroll { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
+    .place-chip {
+      appearance: none; border: 0; background: var(--fill); color: var(--text);
+      padding: 8px 12px; border-radius: 999px; font-size: 13px; font-weight: 600;
+      white-space: nowrap; cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+    }
+    .slider-box { display: none; flex-direction: column; gap: 6px; padding-top: 2px; }
+    .slider-box.open { display: flex; }
+    .sl-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--quiet); }
+    .sl-row input[type=range] { flex: 1; }
+    .sl-row strong { min-width: 38px; text-align: right; color: var(--text); }
+    .err { font-size: 12px; color: var(--red); padding: 4px 2px; }
+    .empty-msg { font-size: 13px; color: var(--quiet); text-align: center; padding: 8px 0; }
+    .map-hint {
+      position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+      padding: 24px; text-align: center; font-size: 14px; color: var(--quiet); z-index: 2; pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+  <div class="map-hint" id="mapHint">카카오맵 불러오는 중…</div>
+
+  <div class="top-overlay">
+    <div class="search-card">
+      <div class="field-row">
+        <span class="dot start"></span>
+        <input class="field-input" id="originInput" placeholder="출발지 (자동 현재 위치)" autocomplete="off">
+        <button class="icon-btn" id="clearOrigin" style="display:none;" aria-label="출발지 지우기">✕</button>
+        <button class="icon-btn" id="gpsBtn" aria-label="현재 위치">◎</button>
+      </div>
+      <div class="field-row">
+        <span class="dot end"></span>
+        <input class="field-input" id="destInput" placeholder="어디로 갈까요? (장소명·주소)" autocomplete="off">
+        <button class="icon-btn" id="clearDest" style="display:none;" aria-label="목적지 지우기">✕</button>
+        <button class="icon-btn" id="swapBtn" aria-label="바꾸기">⇅</button>
+      </div>
+      <div class="action-row">
+        <button class="search-btn" id="searchBtn">안 막히는 길 찾기</button>
+        <button class="preset-chip" id="favSaveBtn" style="display:none;">☆ 저장</button>
+        <button class="preset-chip" id="togglePenalty">강도</button>
+      </div>
+      <div class="slider-box" id="sliderBox">
+        <div class="action-row">
+          <button class="preset-chip" data-preset="light">가볍게</button>
+          <button class="preset-chip active" data-preset="normal">기본</button>
+          <button class="preset-chip" data-preset="strong">강하게</button>
+        </div>
+        <div class="sl-row"><span>정체</span><input type="range" id="jamSlider" min="1" max="6" step="0.1" value="3.0"><strong id="jamVal">×3.0</strong></div>
+        <div class="sl-row"><span>지체</span><input type="range" id="delaySlider" min="1" max="4" step="0.1" value="2.0"><strong id="delayVal">×2.0</strong></div>
+        <div class="sl-row"><span>서행</span><input type="range" id="slowSlider" min="1" max="2.5" step="0.1" value="1.3"><strong id="slowVal">×1.3</strong></div>
+      </div>
+      <div class="err" id="errBox" style="display:none;"></div>
+    </div>
+    <div class="dropdown" id="dropdown"></div>
+  </div>
+
+  <div class="sheet" id="sheet">
+    <div class="handle"></div>
+    <div id="savedSection">
+      <div class="sheet-title"><span>자주 가는 곳 · 최근 검색</span></div>
+      <div class="chips-scroll" id="favChips" style="margin-top:8px;"></div>
+      <div class="empty-msg" id="savedEmpty">목적지를 검색하면 여기에 자동으로 쌓여요.</div>
+    </div>
+
+    <div id="resultSection" style="display:none; flex-direction:column; gap:10px;">
+      <div class="sheet-title">
+        <span>후보 루트 비교</span>
+        <span style="font-size:11px;color:var(--quiet);font-weight:500;">🟢원활 🟡서행 🟠지체 🔴정체</span>
+      </div>
+      <div class="nav-launch" id="navLaunch">
+        <a class="nav-btn naver" id="openNaver" href="#">네이버지도</a>
+        <a class="nav-btn tmap" id="openTmap" href="#">티맵</a>
+        <a class="nav-btn kakao" id="openKakao" href="#" target="_blank" rel="noopener">카카오맵</a>
+      </div>
+      <div class="route-list" id="routeList"></div>
+    </div>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const PRESETS = {
+      light: { jam: 1.8, delay: 1.4, slow: 1.1 },
+      normal: { jam: 3.0, delay: 2.0, slow: 1.3 },
+      strong: { jam: 5.0, delay: 3.0, slow: 1.8 },
+    };
+
+    let map = null;
+    let mapObjects = [];
+    let originObj = null;
+    let destObj = null;
+    let gpsRef = null;
+    let routes = [];
+    let selectedId = null;
+    let activeField = null;
+    let favPlaces = JSON.parse(localStorage.getItem("fav_places") || "[]");
+    let recentPlaces = JSON.parse(localStorage.getItem("recent_places") || "[]");
+
+    function loadKakaoSdk(jsKey) {
+      return new Promise((resolve, reject) => {
+        if (!jsKey) return reject(new Error("KAKAO_JS_KEY 환경변수가 없습니다."));
+        const s = document.createElement("script");
+        s.src = `https://dapi.kakao.com/v2/maps/sdk.js?appkey=${encodeURIComponent(jsKey)}&autoload=false`;
+        s.onload = () => window.kakao.maps.load(resolve);
+        s.onerror = () => reject(new Error("카카오맵 SDK 로드 실패 (도메인 등록·카카오맵 활성화 확인)"));
+        document.head.appendChild(s);
+      });
+    }
+
+    async function initApp() {
+      try {
+        const cfg = await fetch("/api/config").then((r) => r.json());
+        await loadKakaoSdk(cfg.kakaoJsKey);
+        const center = new kakao.maps.LatLng(35.1578, 129.0596);
+        map = new kakao.maps.Map($("map"), { center, level: 7 });
+        $("mapHint").style.display = "none";
+        tryAutoGps();
+      } catch (e) {
+        $("mapHint").textContent = e.message;
+      }
+      renderSaved();
+      updateSliders();
+    }
+
+    function tryAutoGps() {
+      if (!navigator.geolocation) return;
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          gpsRef = { x: pos.coords.longitude, y: pos.coords.latitude };
+          if (!originObj && !$("originInput").value.trim()) {
+            originObj = { name: "현재 위치", x: gpsRef.x, y: gpsRef.y };
+            $("originInput").value = "현재 위치";
+            $("gpsBtn").classList.add("gps-on");
+            $("clearOrigin").style.display = "inline-flex";
+          }
+          if (map) map.setCenter(new kakao.maps.LatLng(gpsRef.y, gpsRef.x));
+        },
+        () => {},
+        { enableHighAccuracy: true, timeout: 6000 }
+      );
+    }
+
+    function samePlace(a, b) {
+      if (!a || !b) return false;
+      if (a.x != null && b.x != null && Math.abs(a.x - b.x) < 0.0005 && Math.abs(a.y - b.y) < 0.0005) return true;
+      return a.name === b.name;
+    }
+
+    function renderSaved() {
+      const box = $("favChips");
+      const all = [
+        ...favPlaces.map((p) => ({ ...p, _fav: true })),
+        ...recentPlaces.filter((r) => !favPlaces.some((f) => samePlace(f, r))).map((p) => ({ ...p, _fav: false })),
+      ].slice(0, 12);
+      if (!all.length) {
+        box.innerHTML = "";
+        $("savedEmpty").style.display = "block";
+        return;
+      }
+      $("savedEmpty").style.display = "none";
+      box.innerHTML = all
+        .map((p, idx) => `<button class="place-chip" data-idx="${idx}">${p._fav ? "★ " : ""}${p.name}</button>`)
+        .join("");
+      box.querySelectorAll(".place-chip").forEach((el) => {
+        el.addEventListener("click", () => {
+          const p = all[Number(el.dataset.idx)];
+          destObj = { name: p.name, address: p.address || "", x: p.x, y: p.y };
+          $("destInput").value = p.name;
+          $("clearDest").style.display = "inline-flex";
+          updateFavBtn();
+          doSearch();
+        });
+      });
+    }
+
+    function updateFavBtn() {
+      const b = $("favSaveBtn");
+      if (!destObj) { b.style.display = "none"; return; }
+      b.style.display = "inline-flex";
+      const isFav = favPlaces.some((f) => samePlace(f, destObj));
+      b.textContent = isFav ? "★ 저장됨" : "☆ 저장";
+    }
+
+    $("favSaveBtn").addEventListener("click", () => {
+      if (!destObj) return;
+      const exists = favPlaces.some((f) => samePlace(f, destObj));
+      favPlaces = exists
+        ? favPlaces.filter((f) => !samePlace(f, destObj))
+        : [destObj, ...favPlaces].slice(0, 12);
+      localStorage.setItem("fav_places", JSON.stringify(favPlaces));
+      updateFavBtn();
+      renderSaved();
+    });
+
+    function addRecent(p) {
+      if (!p?.name || p.x == null) return;
+      recentPlaces = [p, ...recentPlaces.filter((r) => !samePlace(r, p))].slice(0, 10);
+      localStorage.setItem("recent_places", JSON.stringify(recentPlaces));
+      renderSaved();
+    }
+
+    let acTimer = null;
+    function scheduleSearch(kind) {
+      activeField = kind;
+      const inp = kind === "origin" ? $("originInput") : $("destInput");
+      const q = inp.value.trim();
+      $(kind === "origin" ? "clearOrigin" : "clearDest").style.display = q ? "inline-flex" : "none";
+      if (kind === "origin") originObj = null;
+      else { destObj = null; updateFavBtn(); }
+      clearTimeout(acTimer);
+      if (!q || q === "현재 위치") { $("dropdown").classList.remove("open"); return; }
+      acTimer = setTimeout(async () => {
+        const ref = kind === "dest" ? (originObj || gpsRef) : gpsRef;
+        try {
+          const r = await fetch("/api/places", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ query: q, ref_x: ref?.x ?? null, ref_y: ref?.y ?? null }),
+          });
+          const data = await r.json();
+          if (!data.ok) { showErr(data.error); return; }
+          const items = data.places || [];
+          const dd = $("dropdown");
+          if (!items.length) { dd.classList.remove("open"); return; }
+          dd.innerHTML = items.map((p, i) => `
+            <button class="dd-item" data-i="${i}">
+              <div style="min-width:0;flex:1;">
+                <div class="dd-name">${p.name}</div>
+                <div class="dd-addr">${p.address}</div>
+              </div>
+              ${p.distance_km != null ? `<span class="dd-dist">${p.distance_km < 1 ? Math.round(p.distance_km * 1000) + "m" : p.distance_km.toFixed(1) + "km"}</span>` : ""}
+            </button>`).join("");
+          dd.classList.add("open");
+          dd.querySelectorAll(".dd-item").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const p = items[Number(btn.dataset.i)];
+              if (activeField === "origin") {
+                originObj = p;
+                $("originInput").value = p.name;
+              } else {
+                destObj = p;
+                $("destInput").value = p.name;
+                addRecent(p);
+                updateFavBtn();
+              }
+              dd.classList.remove("open");
+            });
+          });
+        } catch (_) {}
+      }, 240);
+    }
+
+    function showErr(msg) {
+      $("errBox").textContent = msg || "";
+      $("errBox").style.display = msg ? "block" : "none";
+    }
+
+    function readWeights() {
+      return {
+        jam: parseFloat($("jamSlider").value) || 3.0,
+        delay: parseFloat($("delaySlider").value) || 2.0,
+        slow: parseFloat($("slowSlider").value) || 1.3,
+      };
+    }
+
+    function updateSliders() {
+      const w = readWeights();
+      $("jamVal").textContent = "×" + w.jam.toFixed(1);
+      $("delayVal").textContent = "×" + w.delay.toFixed(1);
+      $("slowVal").textContent = "×" + w.slow.toFixed(1);
+      if (routes.length) renderRoutes();
+    }
+
+    function stateColor(st) {
+      if (st === 4) return "#16A34A";
+      if (st === 3) return "#F59E0B";
+      if (st === 2) return "#EA580C";
+      if (st === 1 || st === 6) return "#DC2626";
+      return "#94A3B8";
+    }
+
+    function clearMapObjects() {
+      mapObjects.forEach((o) => o.setMap(null));
+      mapObjects = [];
+    }
+
+    function drawOnMap(scored, picked) {
+      if (!map || !window.kakao) return;
+      clearMapObjects();
+      const bounds = new kakao.maps.LatLngBounds();
+
+      // Unselected routes first (dashed gray)
+      scored.forEach((r) => {
+        if (r.id === picked.id) return;
+        const path = [];
+        (r.segments || []).forEach((s) => s.pts.forEach(([x, y]) => {
+          const ll = new kakao.maps.LatLng(y, x);
+          path.push(ll);
+          bounds.extend(ll);
+        }));
+        const line = new kakao.maps.Polyline({
+          path,
+          strokeWeight: 5,
+          strokeColor: "#64748B",
+          strokeOpacity: 0.45,
+          strokeStyle: "shortdash",
+          zIndex: 1,
+        });
+        line.setMap(map);
+        kakao.maps.event.addListener(line, "click", () => { selectedId = r.id; renderRoutes(); });
+        mapObjects.push(line);
+      });
+
+      // Selected route on top (traffic-colored segments)
+      (picked.segments || []).forEach((s) => {
+        const path = s.pts.map(([x, y]) => {
+          const ll = new kakao.maps.LatLng(y, x);
+          bounds.extend(ll);
+          return ll;
+        });
+        const outline = new kakao.maps.Polyline({
+          path, strokeWeight: 10, strokeColor: "#FFFFFF", strokeOpacity: 0.9, zIndex: 2,
+        });
+        const line = new kakao.maps.Polyline({
+          path, strokeWeight: 6, strokeColor: stateColor(s.state), strokeOpacity: 1, zIndex: 3,
+        });
+        outline.setMap(map);
+        line.setMap(map);
+        mapObjects.push(outline, line);
+      });
+
+      // Markers
+      const oPos = new kakao.maps.LatLng(picked.origin.y, picked.origin.x);
+      const dPos = new kakao.maps.LatLng(picked.destination.y, picked.destination.x);
+      const om = new kakao.maps.Marker({ position: oPos, title: "출발" });
+      const dm = new kakao.maps.Marker({ position: dPos, title: "도착" });
+      om.setMap(map); dm.setMap(map);
+      mapObjects.push(om, dm);
+      (picked.waypoints || []).forEach((w) => {
+        const wm = new kakao.maps.Marker({ position: new kakao.maps.LatLng(w.y, w.x), title: w.name });
+        wm.setMap(map);
+        mapObjects.push(wm);
+      });
+
+      map.setBounds(bounds, 120, 20, 320, 20);
+    }
+
+    function updateNavLinks(picked) {
+      const o = picked.origin;
+      const d = picked.destination;
+      const wp = (picked.waypoints || [])[0];
+
+      // Naver Map URL scheme (supports origin + destination + waypoint!)
+      const nParams = new URLSearchParams({
+        slat: o.y, slng: o.x, sname: o.name || "출발",
+        dlat: d.y, dlng: d.x, dname: d.name || "도착",
+        appname: "clear-route",
+      });
+      if (wp) { nParams.set("v1lat", wp.y); nParams.set("v1lng", wp.x); nParams.set("v1name", wp.name || "우회 경유지"); }
+      $("openNaver").href = `nmap://route/car?${nParams}`;
+
+      // TMAP URL scheme (supports destination + waypoint!)
+      const tParams = new URLSearchParams({
+        rGoName: d.name || "도착", rGoX: d.x, rGoY: d.y,
+      });
+      if (wp) { tParams.set("rV1Name", wp.name || "우회 경유지"); tParams.set("rV1X", wp.x); tParams.set("rV1Y", wp.y); }
+      $("openTmap").href = `tmap://route?${tParams}`;
+
+      // KakaoMap web fallback
+      $("openKakao").href = `https://map.kakao.com/link/to/${encodeURIComponent(d.name || "도착")},${d.y},${d.x}`;
+    }
+
+    function buildBar(t, total) {
+      const sum = Math.max(total || 1, 1);
+      return [
+        ["seg-clear", t.clear_s || 0],
+        ["seg-slow", t.slow_s || 0],
+        ["seg-delay", t.delay_s || 0],
+        ["seg-jam", t.jam_s || 0],
+        ["seg-unk", t.unknown_s || 0],
+      ].filter((p) => p[1] > 0).map((p) => `<div class="${p[0]}" style="width:${(p[1] / sum) * 100}%"></div>`).join("");
+    }
+
+    function fmtMin(sec) { return Math.round((sec || 0) / 60) + "분"; }
+
+    function renderRoutes() {
+      const w = readWeights();
+      const scored = routes.map((r) => {
+        const t = r.traffic;
+        const score = t.clear_s / 60 + (t.unknown_s / 60) * 1.1 + (t.slow_s / 60) * w.slow + (t.delay_s / 60) * w.delay + (t.jam_s / 60) * w.jam;
+        const tot = Math.max(r.duration_s, 1);
+        return { ...r, score: Math.round(score * 10) / 10, clear_pct: Math.round((t.clear_s / tot) * 100) };
+      }).sort((a, b) => a.score - b.score);
+
+      if (!selectedId || !scored.some((r) => r.id === selectedId)) selectedId = scored[0].id;
+      const picked = scored.find((r) => r.id === selectedId) || scored[0];
+
+      $("savedSection").style.display = "none";
+      $("resultSection").style.display = "flex";
+      drawOnMap(scored, picked);
+      updateNavLinks(picked);
+
+      $("routeList").innerHTML = scored.map((r, i) => `
+        <button class="route-item ${r.id === selectedId ? "selected" : ""}" data-id="${r.id}">
+          <div class="r-head">
+            <span class="r-name">${i === 0 ? `<span class="badge ok">쾌적 1위</span>` : `<span class="badge">${i + 1}위</span>`} ${r.label}</span>
+            <span class="r-dur">${fmtMin(r.duration_s)}</span>
+          </div>
+          <div class="bar">${buildBar(r.traffic, r.duration_s)}</div>
+          <div class="r-meta">
+            <span>${(r.distance_m / 1000).toFixed(1)}km · 정체 ${fmtMin((r.traffic.jam_s || 0) + (r.traffic.delay_s || 0))} · 원활 ${r.clear_pct}%</span>
+            <span>점수 ${r.score.toFixed(1)}</span>
+          </div>
+        </button>`).join("");
+      $("routeList").querySelectorAll(".route-item").forEach((el) => {
+        el.addEventListener("click", () => { selectedId = el.dataset.id; renderRoutes(); });
+      });
+    }
+
+    async function doSearch() {
+      showErr("");
+      $("dropdown").classList.remove("open");
+      if (!originObj || !destObj) {
+        showErr("드롭다운에서 출발지와 목적지를 선택해 주세요.");
+        return;
+      }
+      const btn = $("searchBtn");
+      btn.disabled = true; btn.textContent = "경로 비교 중…";
+      try {
+        const w = readWeights();
+        const r = await fetch("/api/directions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            origin: originObj,
+            destination: destObj,
+            penalty_jam: w.jam,
+            penalty_delay: w.delay,
+            penalty_slow: w.slow,
+          }),
+        });
+        const data = await r.json();
+        if (!data.ok) { showErr(data.error); return; }
+        routes = data.routes || [];
+        selectedId = null;
+        renderRoutes();
+      } catch (e) {
+        showErr("조회 오류: " + e.message);
+      } finally {
+        btn.disabled = false; btn.textContent = "안 막히는 길 찾기";
+      }
+    }
+
+    $("originInput").addEventListener("input", () => scheduleSearch("origin"));
+    $("destInput").addEventListener("input", () => scheduleSearch("dest"));
+    $("clearOrigin").addEventListener("click", () => { originObj = null; $("originInput").value = ""; $("clearOrigin").style.display = "none"; $("gpsBtn").classList.remove("gps-on"); });
+    $("clearDest").addEventListener("click", () => { destObj = null; $("destInput").value = ""; $("clearDest").style.display = "none"; updateFavBtn(); });
+    $("swapBtn").addEventListener("click", () => {
+      const t = $("originInput").value, o = originObj;
+      $("originInput").value = $("destInput").value; originObj = destObj;
+      $("destInput").value = t; destObj = o;
+      updateFavBtn();
+    });
+    $("gpsBtn").addEventListener("click", () => { originObj = null; $("originInput").value = ""; tryAutoGps(); });
+    $("searchBtn").addEventListener("click", doSearch);
+    $("togglePenalty").addEventListener("click", () => $("sliderBox").classList.toggle("open"));
+    document.querySelectorAll("[data-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const p = PRESETS[btn.dataset.preset];
+        $("jamSlider").value = p.jam; $("delaySlider").value = p.delay; $("slowSlider").value = p.slow;
+        document.querySelectorAll("[data-preset]").forEach((b) => b.classList.toggle("active", b === btn));
+        updateSliders();
+      });
+    });
+    ["jamSlider", "delaySlider", "slowSlider"].forEach((id) => $(id).addEventListener("input", updateSliders));
+
+    initApp();
+  </script>
+</body>
+</html>

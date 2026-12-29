@@ -1,0 +1,177 @@
+// Vercel Serverless Function: POST /api/directions
+// Calls Kakao Mobility Directions API in parallel (default + alternatives + 2 perpendicular detour waypoints)
+// and returns traffic-state-broken-down routes with exact coordinates for Kakao Maps JS SDK.
+function offsetWaypoints(origin, dest) {
+  const mx = (origin.x + dest.x) / 2;
+  const my = (origin.y + dest.y) / 2;
+  const vx = dest.x - origin.x;
+  const vy = dest.y - origin.y;
+  const dist = Math.hypot(vx, vy);
+  if (dist < 0.01) return [];
+  const px = -vy / dist;
+  const py = vx / dist;
+  const shift = Math.max(0.015, Math.min(0.08, dist * 0.22));
+  return [
+    { name: "좌측 우회 후보", x: Number((mx + px * shift).toFixed(6)), y: Number((my + py * shift).toFixed(6)) },
+    { name: "우측 우회 후보", x: Number((mx - px * shift).toFixed(6)), y: Number((my - py * shift).toFixed(6)) },
+  ];
+}
+
+function parseRoute(rObj, origin, dest, sourceTag, waypoints) {
+  const summary = rObj.summary || {};
+  const distance_m = Math.round(summary.distance || 0);
+  const duration_s = Math.round(summary.duration || 0);
+  const toll_won = Math.round((summary.fare && summary.fare.toll) || 0);
+  const traffic = { clear_s: 0, slow_s: 0, delay_s: 0, jam_s: 0, unknown_s: 0 };
+  const congestedRoads = [];
+  const segments = [];
+
+  for (const sec of rObj.sections || []) {
+    for (const road of sec.roads || []) {
+      const dur = Math.round(road.duration || 0);
+      const st = Number(road.traffic_state || 0);
+      const name = String(road.name || "").trim();
+      const vtx = road.vertexes || [];
+      if (vtx.length >= 4) {
+        const pts = [];
+        for (let i = 0; i < vtx.length; i += 2) {
+          pts.push([Number(vtx[i]), Number(vtx[i + 1])]);
+        }
+        const normSt = st === 6 ? 1 : st;
+        const lastSeg = segments[segments.length - 1];
+        if (lastSeg && lastSeg.state === normSt) {
+          lastSeg.pts.push(...pts.slice(1));
+        } else {
+          segments.push({ state: normSt, pts });
+        }
+      }
+      if (st === 4) traffic.clear_s += dur;
+      else if (st === 3) traffic.slow_s += dur;
+      else if (st === 2) {
+        traffic.delay_s += dur;
+        if (name && congestedRoads.length < 3 && !congestedRoads.includes(name)) congestedRoads.push(name);
+      } else if (st === 1 || st === 6) {
+        traffic.jam_s += dur;
+        if (name && congestedRoads.length < 3 && !congestedRoads.includes(name)) congestedRoads.push(name);
+      } else {
+        traffic.unknown_s += dur;
+      }
+    }
+  }
+
+  const accounted = traffic.clear_s + traffic.slow_s + traffic.delay_s + traffic.jam_s + traffic.unknown_s;
+  if (accounted === 0 && duration_s > 0) traffic.unknown_s = duration_s;
+  else if (duration_s > accounted) traffic.clear_s += duration_s - accounted;
+
+  const avg_speed_kmh = Number(((distance_m / 1000) / Math.max(duration_s / 3600, 0.01)).toFixed(1));
+  const summary_note = congestedRoads.length
+    ? `지체·정체: ${congestedRoads.join(", ")}`
+    : traffic.jam_s + traffic.delay_s === 0
+      ? "정체 없는 구간 위주"
+      : "일부 서행 구간 포함";
+
+  return {
+    distance_m,
+    duration_s,
+    toll_won,
+    avg_speed_kmh,
+    traffic,
+    summary_note,
+    source_tag: sourceTag,
+    waypoints,
+    origin,
+    destination: dest,
+    segments,
+  };
+}
+
+export default async function handler(req, res) {
+  if (req.method !== "POST") return res.status(405).json({ error: "Method not allowed" });
+  const key = (process.env.KAKAO_REST_API_KEY || "").trim();
+  if (!key) return res.status(500).json({ ok: false, error: "KAKAO_REST_API_KEY 환경변수가 설정되지 않았습니다." });
+
+  const { origin, destination, penalty_jam = 3.0, penalty_delay = 2.0, penalty_slow = 1.3 } = req.body || {};
+  if (!origin?.x || !origin?.y || !destination?.x || !destination?.y) {
+    return res.status(400).json({ ok: false, error: "출발지와 목적지 좌표가 필요합니다." });
+  }
+
+  const baseUrl = "https://apis-navi.kakaomobility.com/v1/directions";
+  const headers = { Authorization: `KakaoAK ${key}` };
+
+  const callDir = async (tag, wps, priority) => {
+    const params = new URLSearchParams({
+      origin: `${origin.x},${origin.y},name=${origin.name || "출발"}`,
+      destination: `${destination.x},${destination.y},name=${destination.name || "도착"}`,
+      priority,
+      alternatives: wps.length ? "false" : "true",
+      summary: "false",
+    });
+    if (wps.length) params.set("waypoints", wps.map((w) => `${w.x},${w.y}`).join("|"));
+    const r = await fetch(`${baseUrl}?${params}`, { headers });
+    if (!r.ok) return { tag, wps, ok: false, status: r.status, routes: [] };
+    const data = await r.json();
+    return { tag, wps, ok: true, routes: Array.isArray(data.routes) ? data.routes : [] };
+  };
+
+  try {
+    const wps = offsetWaypoints(origin, destination);
+    const results = await Promise.all([
+      callDir("기본 추천", [], "RECOMMEND"),
+      ...wps.map((wp) => callDir(wp.name, [wp], "TIME")),
+    ]);
+
+    const seen = new Set();
+    const parsed = [];
+    for (const group of results) {
+      if (!group.ok) continue;
+      group.routes.forEach((rt, idx) => {
+        if (rt.result_code !== 0) return;
+        const labelTag = group.wps.length ? group.tag : idx === 0 ? "기본 추천" : `대안 ${idx}`;
+        const p = parseRoute(rt, origin, destination, labelTag, group.wps);
+        const fp = `${Math.round(p.distance_m / 400)}:${Math.round(p.duration_s / 60)}`;
+        if (seen.has(fp)) return;
+        seen.add(fp);
+        parsed.push(p);
+      });
+    }
+
+    if (!parsed.length) {
+      return res.status(400).json({ ok: false, error: "조건에 맞는 경로를 찾지 못했습니다." });
+    }
+
+    const wJ = Number(penalty_jam), wD = Number(penalty_delay), wS = Number(penalty_slow);
+    const scored = parsed.map((rt, i) => {
+      const t = rt.traffic;
+      const score =
+        t.clear_s / 60 +
+        (t.unknown_s / 60) * 1.1 +
+        (t.slow_s / 60) * wS +
+        (t.delay_s / 60) * wD +
+        (t.jam_s / 60) * wJ;
+      const total = Math.max(rt.duration_s, 1);
+      return {
+        ...rt,
+        id: `live-${i}`,
+        score: Math.round(score * 10) / 10,
+        clear_pct: Math.round((t.clear_s / total) * 100),
+        congested_pct: Math.round(((t.jam_s + t.delay_s) / total) * 100),
+      };
+    });
+
+    scored.sort((a, b) => a.score - b.score);
+    const fastest = scored.reduce((m, r) => (r.duration_s < m.duration_s ? r : m), scored[0]);
+    scored.forEach((rt, i) => {
+      if (rt.duration_s === fastest.duration_s && rt.distance_m === fastest.distance_m) {
+        rt.label = `${rt.source_tag} · 최단시간`;
+      } else if (i === 0) {
+        rt.label = `${rt.source_tag} · 쾌적 1위`;
+      } else {
+        rt.label = rt.source_tag;
+      }
+    });
+
+    return res.status(200).json({ ok: true, routes: scored, origin, destination });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message || "길찾기 조회 중 오류" });
+  }
+}
