@@ -392,9 +392,69 @@
 
     function addRecent(p) {
       if (!p?.name || p.x == null) return;
-      recentPlaces = [p, ...recentPlaces.filter((r) => !samePlace(r, p))].slice(0, 10);
+      const clean = { name: p.name, address: p.address || "", x: p.x, y: p.y };
+      recentPlaces = [clean, ...recentPlaces.filter((r) => !samePlace(r, clean))].slice(0, 10);
       localStorage.setItem("recent_places", JSON.stringify(recentPlaces));
       renderSaved();
+    }
+
+    function normQuery(s) {
+      return String(s || "").toLowerCase().replace(/\s+/g, "");
+    }
+
+    function calcDistKm(x1, y1, x2, y2) {
+      const R = 6371;
+      const toRad = (d) => (d * Math.PI) / 180;
+      const dp = toRad(y2 - y1);
+      const dl = toRad(x2 - x1);
+      const a = Math.sin(dp / 2) ** 2 + Math.cos(toRad(y1)) * Math.cos(toRad(y2)) * Math.sin(dl / 2) ** 2;
+      return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)) * 10) / 10;
+    }
+
+    function matchVisitedPlaces(q, ref) {
+      const nq = normQuery(q);
+      if (!nq) return [];
+      const seen = [];
+      const pool = [
+        ...favPlaces.map((p, i) => ({ ...p, _visited: "fav", _ord: i })),
+        ...recentPlaces.map((p, i) => ({ ...p, _visited: "recent", _ord: i })),
+      ];
+      for (const p of pool) {
+        if (seen.some((s) => samePlace(s, p))) continue;
+        const nn = normQuery(p.name);
+        const na = normQuery(p.address);
+        let rank = 99;
+        if (nn === nq) rank = 0;
+        else if (nn.startsWith(nq)) rank = 1;
+        else if (nn.includes(nq)) rank = 2;
+        else if (na.includes(nq)) rank = 3;
+        else continue;
+        const item = {
+          name: p.name,
+          address: p.address || "",
+          x: p.x,
+          y: p.y,
+          _visited: p._visited,
+          _rank: rank,
+          _ord: p._ord,
+        };
+        if (ref?.x != null && ref?.y != null && p.x != null && p.y != null) {
+          item.distance_km = calcDistKm(Number(ref.x), Number(ref.y), Number(p.x), Number(p.y));
+        }
+        seen.push(item);
+      }
+      seen.sort((a, b) => {
+        if (a._rank !== b._rank) return a._rank - b._rank;
+        if (a._visited !== b._visited) return a._visited === "fav" ? -1 : 1;
+        return a._ord - b._ord;
+      });
+      return seen;
+    }
+
+    function mergeWithVisited(apiItems, q, ref) {
+      const visited = matchVisitedPlaces(q, ref);
+      const rest = (apiItems || []).filter((p) => !visited.some((v) => samePlace(v, p)));
+      return [...visited, ...rest].slice(0, 6);
     }
 
     let acTimer = null;
@@ -419,25 +479,34 @@
       $("dropdown").classList.remove("open");
     }
 
-    function renderDropdown(items) {
+    function renderDropdown(items, q = "", ref = null) {
       const dd = $("dropdown");
-      if (!items.length || $("searchCard").style.display === "none") {
+      const merged = q ? mergeWithVisited(items, q, ref) : (items || []);
+      if (!merged.length || $("searchCard").style.display === "none") {
         dd.classList.remove("open");
         return;
       }
-      dd.innerHTML = items.map((p, i) => `
+      dd.innerHTML = merged.map((p, i) => {
+        const badge = p._visited === "fav"
+          ? `<span style="color:var(--green);font-weight:700;">★ 자주 가는 곳</span>${p.address ? " · " : ""}`
+          : p._visited === "recent"
+            ? `<span style="color:var(--green);font-weight:600;">최근</span>${p.address ? " · " : ""}`
+            : "";
+        return `
         <button class="dd-item" data-i="${i}">
           <div style="min-width:0;flex:1;">
             <div class="dd-name">${p.name}</div>
-            <div class="dd-addr">${p.address}</div>
+            <div class="dd-addr">${badge}${p.address || ""}</div>
           </div>
           ${p.distance_km != null ? `<span class="dd-dist">${p.distance_km < 1 ? Math.round(p.distance_km * 1000) + "m" : p.distance_km.toFixed(1) + "km"}</span>` : ""}
-        </button>`).join("");
+        </button>`;
+      }).join("");
       dd.classList.add("open");
       dd.querySelectorAll(".dd-item").forEach((btn) => {
         btn.addEventListener("click", () => {
           cancelAutocomplete();
-          const p = items[Number(btn.dataset.i)];
+          const raw = merged[Number(btn.dataset.i)];
+          const p = { name: raw.name, address: raw.address || "", x: raw.x, y: raw.y };
           if (activeField === "origin") {
             originObj = p;
             $("originInput").value = p.name;
@@ -465,8 +534,13 @@
       const key = acCacheKey(q, ref);
       if (acCache.has(key)) {
         const cached = acCache.get(key);
-        if (document.activeElement === inp) renderDropdown(cached.places || []);
+        if (document.activeElement === inp) renderDropdown(cached.places || [], q, ref);
         return;
+      }
+      // Show matching visited/favorite places immediately (0ms) while API loads
+      const instantVisited = matchVisitedPlaces(q, ref);
+      if (instantVisited.length && document.activeElement === inp) {
+        renderDropdown([], q, ref);
       }
       const mySeq = acSeq;
       acTimer = setTimeout(async () => {
@@ -487,7 +561,7 @@
           if (acCache.size > 40) acCache.clear();
           acCache.set(key, data);
           if (document.activeElement !== inp) return;
-          renderDropdown(data.places || []);
+          renderDropdown(data.places || [], q, ref);
         } catch (err) {
           if (err && err.name === "AbortError") return;
         } finally {
