@@ -158,7 +158,10 @@
       background: var(--fill); color: var(--text); border-radius: 14px; padding: 11px 12px;
       display: flex; flex-direction: column; gap: 6px; cursor: pointer;
     }
-    .route-item.selected { box-shadow: 0 0 0 2px var(--key); }
+    .route-item.selected {
+      box-shadow: inset 0 0 0 2px var(--key);
+      background: var(--card);
+    }
     .r-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
     .r-name { font-size: 14px; font-weight: 700; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
     .badge { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px; background: var(--key); color: var(--on-key); }
@@ -1023,6 +1026,7 @@
         $("sheet").classList.remove("collapsed");
         $("sheetToggleBtn").textContent = "지도 크게";
         renderRoutes();
+        $("sheet").scrollTop = 0;
         $("routeList").scrollTop = 0;
       } catch (e) {
         showErr("조회 오류: " + e.message);
