@@ -127,6 +127,12 @@
     .dd-name { font-size: 14px; font-weight: 600; }
     .dd-addr { font-size: 12px; color: var(--quiet); margin-top: 2px; }
     .dd-dist { font-size: 12px; color: var(--quiet); font-weight: 600; white-space: nowrap; }
+    .dd-del {
+      appearance: none; border: 0; background: transparent; color: var(--faint);
+      min-width: 30px; height: 30px; border-radius: 999px; font-size: 14px; line-height: 1;
+      display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0;
+    }
+    .dd-del:active { background: rgba(128,128,128,.2); color: var(--text); }
 
     /* Bottom sheet */
     .sheet {
@@ -192,6 +198,18 @@
       padding: 8px 12px; border-radius: 999px; font-size: 13px; font-weight: 600;
       white-space: nowrap; cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
     }
+    .chip-wrap {
+      display: inline-flex; align-items: center; background: var(--fill);
+      border-radius: 999px; white-space: nowrap; flex-shrink: 0;
+    }
+    .chip-wrap .place-chip { background: transparent; padding-right: 4px; }
+    .chip-del {
+      appearance: none; border: 0; background: transparent; color: var(--faint);
+      width: 24px; height: 24px; margin-right: 5px; border-radius: 999px;
+      font-size: 12px; line-height: 1; display: inline-flex; align-items: center; justify-content: center;
+      cursor: pointer; flex-shrink: 0;
+    }
+    .chip-del:active { background: rgba(128,128,128,.22); color: var(--text); }
     .slider-box { display: none; flex-direction: column; gap: 6px; padding-top: 2px; }
     .slider-box.open { display: flex; }
     .sl-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--quiet); }
@@ -358,7 +376,9 @@
       }
       $("savedEmpty").style.display = "none";
       box.innerHTML = all
-        .map((p, idx) => `<button class="place-chip" data-idx="${idx}">${p._fav ? "★ " : ""}${p.name}</button>`)
+        .map((p, idx) => p._fav
+          ? `<button class="place-chip" data-idx="${idx}">★ ${p.name}</button>`
+          : `<span class="chip-wrap"><button class="place-chip" data-idx="${idx}">${p.name}</button><button class="chip-del" type="button" data-idx="${idx}" aria-label="${p.name} 기록 삭제">✕</button></span>`)
         .join("");
       box.querySelectorAll(".place-chip").forEach((el) => {
         el.addEventListener("click", () => {
@@ -369,6 +389,12 @@
           $("clearDest").style.display = "inline-flex";
           updateFavBtn();
           doSearch();
+        });
+      });
+      box.querySelectorAll(".chip-del").forEach((el) => {
+        el.addEventListener("click", (e) => {
+          e.stopPropagation();
+          removeRecent(all[Number(el.dataset.idx)]);
         });
       });
     }
@@ -401,6 +427,13 @@
       if (!p?.name || p.x == null) return;
       const clean = { name: p.name, address: p.address || "", x: p.x, y: p.y };
       recentPlaces = [clean, ...recentPlaces.filter((r) => !samePlace(r, clean))].slice(0, 10);
+      localStorage.setItem("recent_places", JSON.stringify(recentPlaces));
+      renderSaved();
+    }
+
+    function removeRecent(p) {
+      if (!p) return;
+      recentPlaces = recentPlaces.filter((r) => !samePlace(r, p));
       localStorage.setItem("recent_places", JSON.stringify(recentPlaces));
       renderSaved();
     }
@@ -499,16 +532,36 @@
           : p._visited === "recent"
             ? `<span style="color:var(--green);font-weight:600;">최근</span>${p.address ? " · " : ""}`
             : "";
+        const canDel = Boolean(p._inRecent || p._visited === "recent");
         return `
-        <button class="dd-item" data-i="${i}">
+        <div class="dd-item" role="button" tabindex="0" data-i="${i}">
           <div style="min-width:0;flex:1;">
             <div class="dd-name">${p.name}</div>
             <div class="dd-addr">${badge}${p.address || ""}</div>
           </div>
           ${p.distance_km != null ? `<span class="dd-dist">${p.distance_km < 1 ? Math.round(p.distance_km * 1000) + "m" : p.distance_km.toFixed(1) + "km"}</span>` : ""}
-        </button>`;
+          ${canDel ? `<button class="dd-del" type="button" data-i="${i}" aria-label="${p.name} 기록 삭제">✕</button>` : ""}
+        </div>`;
       }).join("");
       dd.classList.add("open");
+      dd.querySelectorAll(".dd-del").forEach((delBtn) => {
+        delBtn.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        });
+        delBtn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const raw = merged[Number(delBtn.dataset.i)];
+          removeRecent(raw);
+          if (activeField === "dest" && !$("destInput").value.trim()) {
+            showRecentDestDropdown();
+          } else {
+            const next = merged.filter((m) => !samePlace(m, raw));
+            renderDropdown(next, q, ref);
+          }
+        });
+      });
       dd.querySelectorAll(".dd-item").forEach((btn) => {
         btn.addEventListener("click", () => {
           cancelAutocomplete();
@@ -555,6 +608,7 @@
           x: p.x,
           y: p.y,
           _visited: isFav ? "fav" : "recent",
+          _inRecent: true,
         };
         if (ref?.x != null && ref?.y != null && p.x != null && p.y != null) {
           item.distance_km = calcDistKm(Number(ref.x), Number(ref.y), Number(p.x), Number(p.y));
